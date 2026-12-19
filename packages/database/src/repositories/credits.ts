@@ -1,0 +1,366 @@
+import { randomUUID } from 'node:crypto';
+import type { CreditHold, CreditLedger, Prisma } from '../generated/prisma/client';
+import { CreditsError } from '../errors';
+import { type Db, inTransaction, type TransactionClient } from './db';
+
+/**
+ * 积分仓储（03 DES-002 / DES-004）。账户余额只在这里变更，每次变更同时写追加式流水；
+ * 流水 business_key 唯一，保证同一业务动作重复调用只生效一次。
+ */
+
+export const DEFAULT_ADJUST_MAX = 100_000;
+
+export interface HoldRefs {
+  jobId?: string | null;
+  runId?: string | null;
+}
+
+export interface HoldResult {
+  hold: CreditHold;
+  /** false 表示同一业务键的冻结已存在，本次未扣减。 */
+  created: boolean;
+}
+
+export type FinalizeReason =
+  'USER_CANCELLED' | 'PLATFORM_FAILURE' | 'FAILED' | 'COMPLETED' | string;
+
+function invalid(message: string): CreditsError {
+  return new CreditsError('INVALID_AMOUNT', message);
+}
+
+function requireInt(n: number, min: number, what: string): void {
+  if (!Number.isSafeInteger(n) || n < min) throw invalid(`${what}必须是不小于 ${min} 的整数`);
+}
+
+async function assertAccount(tx: TransactionClient, userId: string): Promise<void> {
+  const exists = await tx.creditAccount.findUnique({ where: { userId }, select: { userId: true } });
+  if (!exists) throw new CreditsError('ACCOUNT_NOT_FOUND', '积分账户不存在');
+}
+
+/** 可用余额扣减：条件更新保证并发下不出现负余额。 */
+async function debitAvailable(
+  tx: TransactionClient,
+  userId: string,
+  amount: number,
+  toHeld: boolean,
+): Promise<void> {
+  const { count } = await tx.creditAccount.updateMany({
+    where: { userId, available: { gte: amount } },
+    data: { available: { decrement: amount }, ...(toHeld ? { held: { increment: amount } } : {}) },
+  });
+  if (count === 0) {
+    await assertAccount(tx, userId);
+    throw new CreditsError('INSUFFICIENT_CREDITS', '可用积分不足');
+  }
+}
+
+// ───────────── 开户 ─────────────
+
+/** 开户并发放注册赠送（REQ-001）。重复调用不产生第二份赠送。 */
+export async function openAccount(db: Db, userId: string, grant: number): Promise<void> {
+  requireInt(grant, 0, '赠送额');
+  return inTransaction(db, async (tx) => {
+    await tx.creditAccount.createMany({ data: [{ userId }], skipDuplicates: true });
+    if (grant === 0) return;
+    const { count } = await tx.creditLedger.createMany({
+      data: [
+        {
+          userId,
+          businessKey: `signup:${userId}`,
+          type: 'GRANT_SIGNUP',
+          deltaAvailable: grant,
+          deltaHeld: 0,
+          reason: '注册赠送',
+        },
+      ],
+      skipDuplicates: true,
+    });
+    if (count === 1) {
+      await tx.creditAccount.update({
+        where: { userId },
+        data: { available: { increment: grant } },
+      });
+    }
+  });
+}
+
+// ───────────── 冻结 ─────────────
+
+/**
+ * 冻结预算（REQ-002）。先以 ON CONFLICT DO NOTHING 占住业务键：并发的同键请求会等待前者提交后返回已有冻结，
+ * 不会重复扣减；余额不足时抛 INSUFFICIENT_CREDITS，调用方事务回滚后不留任何记录。
+ */
+export async function hold(
+  db: Db,
+  userId: string,
+  amount: number,
+  refs: HoldRefs,
+  businessKey: string,
+): Promise<HoldResult> {
+  requireInt(amount, 1, '冻结金额');
+  if (!businessKey) throw invalid('业务键不能为空');
+  return inTransaction(db, async (tx) => {
+    const id = randomUUID();
+    const inserted = await tx.$queryRaw<{ id: string }[]>`
+      INSERT INTO credit_holds (id, user_id, amount, status, job_id, run_id, business_key)
+      VALUES (${id}::uuid, ${userId}::uuid, ${amount}, 'HELD', ${refs.jobId ?? null}::uuid,
+              ${refs.runId ?? null}::uuid, ${businessKey})
+      ON CONFLICT (business_key) DO NOTHING
+      RETURNING id`;
+    if (inserted.length === 0) {
+      const existing = await tx.creditHold.findUniqueOrThrow({ where: { businessKey } });
+      if (existing.userId !== userId || existing.amount !== amount) {
+        throw new CreditsError('IDEMPOTENCY_CONFLICT', '业务键已被不同参数的冻结使用');
+      }
+      return { hold: existing, created: false };
+    }
+    await debitAvailable(tx, userId, amount, true);
+    await tx.creditLedger.create({
+      data: {
+        userId,
+        businessKey: `hold:${id}`,
+        type: 'HOLD',
+        deltaAvailable: -amount,
+        deltaHeld: amount,
+        holdId: id,
+        jobId: refs.jobId ?? null,
+        runId: refs.runId ?? null,
+      },
+    });
+    return { hold: await tx.creditHold.findUniqueOrThrow({ where: { id } }), created: true };
+  });
+}
+
+// ───────────── 结算 / 释放 ─────────────
+
+async function finalize(
+  db: Db,
+  holdId: string,
+  consumed: number,
+  mode: 'settle' | 'release',
+  reason: string | null,
+): Promise<CreditHold> {
+  requireInt(consumed, 0, '消耗');
+  return inTransaction(db, async (tx) => {
+    // 行锁：同一冻结的并发结算/释放串行化，终态只能到达一次（REQ-003.03）
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM credit_holds WHERE id = ${holdId}::uuid FOR UPDATE`;
+    if (locked.length === 0) throw new CreditsError('HOLD_NOT_FOUND', '冻结记录不存在');
+    const h = await tx.creditHold.findUniqueOrThrow({ where: { id: holdId } });
+    if (h.status !== 'HELD') return h;
+    if (consumed > h.amount) throw invalid('消耗不能超过冻结金额');
+
+    const remainder = h.amount - consumed;
+    await tx.creditAccount.update({
+      where: { userId: h.userId },
+      data: { held: { decrement: h.amount }, available: { increment: remainder } },
+    });
+    const base = { userId: h.userId, holdId: h.id, jobId: h.jobId, runId: h.runId, reason };
+    if (consumed > 0) {
+      await tx.creditLedger.create({
+        data: {
+          ...base,
+          businessKey: `settle:${h.id}`,
+          type: 'SETTLE',
+          deltaAvailable: 0,
+          deltaHeld: -consumed,
+        },
+      });
+    }
+    if (remainder > 0) {
+      await tx.creditLedger.create({
+        data: {
+          ...base,
+          businessKey: `release:${h.id}`,
+          type: 'RELEASE',
+          deltaAvailable: remainder,
+          deltaHeld: -remainder,
+        },
+      });
+    }
+    const status = mode === 'settle' && consumed > 0 ? 'SETTLED' : 'RELEASED';
+    return tx.creditHold.update({
+      where: { id: h.id },
+      data: { status, consumed, releaseReason: reason, finalizedAt: new Date() },
+    });
+  });
+}
+
+/** 结算（REQ-003.01）：消耗部分记 SETTLE，剩余退回可用；consumed=0 时状态为 RELEASED。幂等。 */
+export async function settle(db: Db, holdId: string, consumed: number): Promise<CreditHold> {
+  return finalize(db, holdId, consumed, 'settle', null);
+}
+
+/**
+ * 释放（REQ-003.02）：失败或取消。调用方按规则传入消耗：用户取消按实际消耗，平台故障传 0（平台承担）。
+ */
+export async function release(
+  db: Db,
+  holdId: string,
+  opts: { consumed?: number; reason: FinalizeReason },
+): Promise<CreditHold> {
+  return finalize(db, holdId, opts.consumed ?? 0, 'release', opts.reason);
+}
+
+// ───────────── 调整 / 冲正 ─────────────
+
+export interface AdjustInput {
+  userId: string;
+  delta: number;
+  reason: string;
+  actorId: string;
+  businessKey: string;
+  maxAbs?: number;
+}
+
+export interface LedgerResult {
+  ledger: CreditLedger;
+  /** false 表示同一业务键已处理过，本次未变更余额。 */
+  created: boolean;
+}
+
+type LedgerData = Prisma.CreditLedgerCreateManyInput;
+
+/**
+ * 先以 ON CONFLICT DO NOTHING 占住流水业务键：并发的同键请求会等待前者提交后读到已有流水，
+ * 既不会重复变更余额，也不会因唯一冲突中止调用方事务。
+ */
+async function reserveLedger(
+  tx: TransactionClient,
+  data: LedgerData,
+): Promise<{ row: CreditLedger; created: boolean }> {
+  const { count } = await tx.creditLedger.createMany({ data: [data], skipDuplicates: true });
+  const row = await tx.creditLedger.findUniqueOrThrow({ where: { businessKey: data.businessKey } });
+  return { row, created: count === 1 };
+}
+
+/** 管理员调整（REQ-005.02，服务层）：单次绝对值有上限，扣减不能使余额为负；同一业务键只生效一次。 */
+export async function adjust(db: Db, input: AdjustInput): Promise<LedgerResult> {
+  const { userId, delta, actorId, businessKey } = input;
+  const reason = input.reason?.trim();
+  const max = input.maxAbs ?? DEFAULT_ADJUST_MAX;
+  if (!Number.isSafeInteger(delta) || delta === 0) throw invalid('调整额必须是非零整数');
+  if (Math.abs(delta) > max)
+    throw new CreditsError('ADJUST_LIMIT_EXCEEDED', `单次调整不能超过 ${max} 积分`);
+  if (!reason) throw invalid('必须填写调整原因');
+  if (!businessKey) throw invalid('业务键不能为空');
+  return inTransaction(db, async (tx) => {
+    await assertAccount(tx, userId);
+    const { row, created } = await reserveLedger(tx, {
+      userId,
+      businessKey,
+      type: 'ADMIN_ADJUST',
+      deltaAvailable: delta,
+      deltaHeld: 0,
+      actorId,
+      reason,
+    });
+    if (!created) {
+      if (row.type !== 'ADMIN_ADJUST' || row.userId !== userId || row.deltaAvailable !== delta)
+        throw new CreditsError('IDEMPOTENCY_CONFLICT', '业务键已被不同参数的调整使用');
+      return { ledger: row, created: false };
+    }
+    // 余额不足时抛错，事务回滚连同占位流水一起撤销
+    if (delta < 0) await debitAvailable(tx, userId, -delta, false);
+    else
+      await tx.creditAccount.update({
+        where: { userId },
+        data: { available: { increment: delta } },
+      });
+    return { ledger: row, created: true };
+  });
+}
+
+/** 只有不涉及冻结的流水可以冲正；冻结相关的错误通过调整补偿，避免冻结状态与账户脱节。 */
+const REVERSIBLE = new Set(['GRANT_SIGNUP', 'ADMIN_ADJUST']);
+
+/** 冲正（REQ-005.03）：新增反向 REVERSAL 流水，原流水不变；同一流水只能冲正一次。 */
+export async function reverse(
+  db: Db,
+  input: { ledgerId: string; actorId: string; reason: string },
+): Promise<LedgerResult> {
+  const reason = input.reason?.trim();
+  if (!reason) throw invalid('必须填写冲正原因');
+  return inTransaction(db, async (tx) => {
+    const original = await tx.creditLedger.findUnique({ where: { id: input.ledgerId } });
+    if (!original) throw new CreditsError('LEDGER_NOT_FOUND', '流水不存在');
+    if (!REVERSIBLE.has(original.type))
+      throw new CreditsError('NOT_REVERSIBLE', '该类型流水不能冲正');
+    const delta = -original.deltaAvailable;
+    const { row, created } = await reserveLedger(tx, {
+      userId: original.userId,
+      businessKey: `reversal:${original.id}`,
+      type: 'REVERSAL',
+      deltaAvailable: delta,
+      deltaHeld: 0,
+      reversalOf: original.id,
+      actorId: input.actorId,
+      reason,
+    });
+    if (!created) return { ledger: row, created: false };
+    if (delta < 0) await debitAvailable(tx, original.userId, -delta, false);
+    else
+      await tx.creditAccount.update({
+        where: { userId: original.userId },
+        data: { available: { increment: delta } },
+      });
+    return { ledger: row, created: true };
+  });
+}
+
+// ───────────── 对账 ─────────────
+
+export interface ReconcileDiff {
+  userId: string;
+  available: number;
+  held: number;
+  ledgerAvailable: number;
+  ledgerHeld: number;
+  holdsHeld: number;
+}
+
+/**
+ * 对账（REQ-006）：available = Σ delta_available、held = Σ delta_held、held = Σ HELD 冻结金额。
+ * 返回不一致的账户；流水存在但账户缺失也视为不一致。
+ */
+export async function reconcile(db: Db): Promise<ReconcileDiff[]> {
+  const rows = await db.$queryRaw<
+    {
+      user_id: string;
+      available: number;
+      held: number;
+      ledger_available: bigint;
+      ledger_held: bigint;
+      holds_held: bigint;
+    }[]
+  >`
+    WITH l AS (
+      SELECT user_id, SUM(delta_available) AS a, SUM(delta_held) AS h
+      FROM credit_ledger GROUP BY user_id
+    ), hh AS (
+      SELECT user_id, SUM(amount) AS h FROM credit_holds WHERE status = 'HELD' GROUP BY user_id
+    ), ids AS (
+      SELECT user_id FROM credit_accounts UNION SELECT user_id FROM l UNION SELECT user_id FROM hh
+    )
+    SELECT ids.user_id::text AS user_id,
+           COALESCE(acc.available, 0) AS available, COALESCE(acc.held, 0) AS held,
+           COALESCE(l.a, 0)::bigint AS ledger_available, COALESCE(l.h, 0)::bigint AS ledger_held,
+           COALESCE(hh.h, 0)::bigint AS holds_held
+    FROM ids
+    LEFT JOIN credit_accounts acc ON acc.user_id = ids.user_id
+    LEFT JOIN l ON l.user_id = ids.user_id
+    LEFT JOIN hh ON hh.user_id = ids.user_id
+    WHERE acc.user_id IS NULL
+       OR acc.available <> COALESCE(l.a, 0)
+       OR acc.held <> COALESCE(l.h, 0)
+       OR acc.held <> COALESCE(hh.h, 0)
+    ORDER BY ids.user_id`;
+  return rows.map((r) => ({
+    userId: r.user_id,
+    available: Number(r.available),
+    held: Number(r.held),
+    ledgerAvailable: Number(r.ledger_available),
+    ledgerHeld: Number(r.ledger_held),
+    holdsHeld: Number(r.holds_held),
+  }));
+}

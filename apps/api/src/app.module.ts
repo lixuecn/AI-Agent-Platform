@@ -1,0 +1,53 @@
+import {
+  type DynamicModule,
+  type MiddlewareConsumer,
+  Module,
+  type NestModule,
+} from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
+import { LoggerModule } from 'nestjs-pino';
+import { AuditModule } from './audit/audit.module.js';
+import { AuthModule } from './auth/auth.module.js';
+import { AllExceptionsFilter } from './common/errors/all-exceptions.filter.js';
+import { createLoggerParams } from './common/logger.js';
+import { RequestContextMiddleware } from './common/request-context.js';
+import { ENV, type Env } from './config/env.js';
+import { CreditsModule } from './credits/credits.module.js';
+import { DevModule } from './dev/dev.module.js';
+import { HealthModule } from './health/health.module.js';
+import { InfraModule } from './infra/infra.module.js';
+import { MailModule } from './mail/mail.module.js';
+import { StorageModule } from './storage/storage.module.js';
+import { UsersModule } from './users/users.module.js';
+
+@Module({})
+export class AppModule implements NestModule {
+  static forRoot(env: Env): DynamicModule {
+    return {
+      module: AppModule,
+      global: true,
+      imports: [
+        LoggerModule.forRoot(createLoggerParams(env.LOG_LEVEL, env.NODE_ENV === 'development')),
+        InfraModule,
+        StorageModule,
+        MailModule,
+        AuditModule,
+        AuthModule,
+        UsersModule,
+        CreditsModule,
+        HealthModule,
+        ...(env.NODE_ENV === 'production' ? [] : [DevModule]),
+      ],
+      providers: [
+        { provide: ENV, useValue: env },
+        { provide: APP_FILTER, useClass: AllExceptionsFilter },
+      ],
+      exports: [ENV],
+    };
+  }
+
+  /** 把当前请求放入请求上下文（审计日志读取 requestId）。 */
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestContextMiddleware).forRoutes('*path');
+  }
+}

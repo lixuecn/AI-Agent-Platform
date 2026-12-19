@@ -1,0 +1,21 @@
+/** 积分仓储的领域错误（03 DES-002）。api 将 code 映射为统一错误响应。 */
+export type CreditsErrorCode =
+  | 'INSUFFICIENT_CREDITS'
+  | 'ACCOUNT_NOT_FOUND'
+  | 'HOLD_NOT_FOUND'
+  | 'LEDGER_NOT_FOUND'
+  | 'INVALID_AMOUNT'
+  | 'IDEMPOTENCY_CONFLICT'
+  | 'ADJUST_LIMIT_EXCEEDED'
+  | 'NOT_REVERSIBLE'
+  | 'PRICE_NOT_CONFIGURED';
+
+export class CreditsError extends Error {
+  constructor(
+    public readonly code: CreditsErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'CreditsError';
+  }
+}

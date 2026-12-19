@@ -1,0 +1,43 @@
+{
+  "name": "agent-studio",
+  "private": true,
+  "packageManager": "pnpm@10.12.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-check.mjs && turbo run dev --concurrency=20",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test --concurrency=1",
+    "test:e2e": "turbo run build --filter=@agent-studio/api --filter=@agent-studio/web && pnpm --filter @agent-studio/web test:e2e",
+    "db:migrate": "pnpm --filter @agent-studio/database db:migrate",
+    "db:deploy": "pnpm --filter @agent-studio/database db:deploy",
+    "db:seed": "pnpm --filter @agent-studio/database db:seed",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "dotenv": "^18.0.10",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "tsup": "^9.0.0",
+    "turbo": "^2.11.17",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "prisma",
+      "@prisma/client",
+      "@prisma/engines",
+      "@nestjs/core",
+      "msgpackr-extract"
+    ]
+  }
+}

@@ -1,0 +1,62 @@
+import { z } from 'zod';
+
+/** 启动时校验的环境变量（01 REQ-002.06）。 */
+export const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  DATABASE_URL: z.string().url(),
+  REDIS_URL: z.string().url(),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  STORAGE_LOCAL_DIR: z.string().default('./storage-data'),
+  S3_ENDPOINT: z.string().url().optional(),
+  S3_REGION: z.string().optional(),
+  S3_BUCKET: z.string().optional(),
+  S3_ACCESS_KEY_ID: z.string().optional(),
+  S3_SECRET_ACCESS_KEY: z.string().optional(),
+  // 02 邮件与前端地址（重置密码链接）
+  MAIL_TRANSPORT: z.enum(['log', 'smtp']).default('log'),
+  SMTP_URL: z.string().url().optional(),
+  MAIL_FROM: z.string().default('Agent Studio <no-reply@localhost>'),
+  WEB_BASE_URL: z.string().url().default('http://localhost:5173'),
+  /** Express trust proxy：默认不信任（直连时客户端可伪造 X-Forwarded-For 绕过 IP 限流）；部署在反向代理后设为代理层数，如 1。 */
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  // 03 积分：注册赠送额（0 表示不赠送）与管理员单次调整上限
+  CREDITS_SIGNUP_GRANT: z.coerce.number().int().min(0).max(1_000_000).default(1000),
+  CREDITS_ADMIN_ADJUST_MAX: z.coerce.number().int().min(1).max(100_000_000).default(100_000),
+});
+
+/** 跨字段约束：生产环境禁止 log 邮件（会把重置链接写进日志），smtp 必须配置 SMTP_URL。 */
+const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
+  if (env.NODE_ENV === 'production' && env.MAIL_TRANSPORT === 'log') {
+    ctx.addIssue({ code: 'custom', path: ['MAIL_TRANSPORT'], message: 'production requires smtp' });
+  }
+  if (env.MAIL_TRANSPORT === 'smtp' && !env.SMTP_URL) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['SMTP_URL'],
+      message: 'required when MAIL_TRANSPORT=smtp',
+    });
+  }
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+export class ConfigError extends Error {
+  constructor(public readonly variables: string[]) {
+    super(`环境变量缺失或格式错误：${variables.join(', ')}`);
+    this.name = 'ConfigError';
+  }
+}
+
+/** 校验失败时只报告变量名，不输出变量值（避免泄露密钥）。 */
+export function loadEnv(source: Record<string, string | undefined> = process.env): Env {
+  const result = refinedEnvSchema.safeParse(source);
+  if (!result.success) {
+    const names = [...new Set(result.error.issues.map((i) => i.path.join('.') || '(root)'))];
+    throw new ConfigError(names);
+  }
+  return result.data;
+}
+
+export const ENV = Symbol('ENV');

@@ -1,0 +1,221 @@
+// 01 DES-005：主键 UUID（不可预测 ID）、时间 timestamptz(3)、表名 snake_case。
+// 后续功能目录在此追加模型。
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// 迁移链路占位模型，记录系统元信息。
+model Meta {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("_meta")
+}
+
+// ───────────── 02 用户认证与个人中心 ─────────────
+
+enum Role {
+  USER
+  DEVELOPER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+/// 用户账户（02 DES-001）。email 统一存小写。
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique
+  passwordHash String     @map("password_hash")
+  nickname     String
+  avatarKey    String?    @map("avatar_key")
+  roles        Role[]     @default([USER, DEVELOPER])
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  sessions      Session[]
+  resetTokens   PasswordResetToken[]
+  creditAccount CreditAccount?
+  creditHolds   CreditHold[]
+  usageRecords  UsageRecord[]
+
+  @@map("users")
+}
+
+/// 服务端会话：Cookie 存随机 token 原文，库中只存 sha256。
+model Session {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  tokenHash  String   @unique @map("token_hash")
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+/// 一次性密码重置令牌（只存哈希，30 分钟有效）。
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/// 审计日志：只追加，不提供修改/删除接口（02 REQ-007）。actor 不设外键，用户删除后仍保留记录。
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  actorId      String?  @map("actor_id") @db.Uuid
+  action       String
+  resourceType String   @map("resource_type")
+  resourceId   String?  @map("resource_id")
+  metadata     Json     @default("{}")
+  requestId    String?  @map("request_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([resourceType, resourceId])
+  @@index([actorId])
+  @@map("audit_logs")
+}
+
+// ───────────── 03 积分账户与用量计量 ─────────────
+// 积分为非负整数；账户余额的 CHECK 约束、流水与价格版本的不可变触发器在迁移 SQL 中手写（03 DES-001）。
+
+enum CreditHoldStatus {
+  HELD
+  SETTLED
+  RELEASED
+}
+
+enum CreditLedgerType {
+  GRANT_SIGNUP
+  ADMIN_ADJUST
+  HOLD
+  SETTLE
+  RELEASE
+  REVERSAL
+}
+
+enum UsageKind {
+  LLM
+  IMAGE
+  TOOL
+}
+
+/// 积分账户：available 可用、held 冻结。CHECK (available >= 0 AND held >= 0)。
+model CreditAccount {
+  userId    String   @id @map("user_id") @db.Uuid
+  available Int      @default(0)
+  held      Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@map("credit_accounts")
+}
+
+/// 冻结预算（PRD §4.4）：HELD → SETTLED / RELEASED，终态只能到达一次。jobId/runId 外键待 07 建表后补。
+model CreditHold {
+  id            String           @id @default(uuid()) @db.Uuid
+  userId        String           @map("user_id") @db.Uuid
+  amount        Int
+  status        CreditHoldStatus @default(HELD)
+  jobId         String?          @map("job_id") @db.Uuid
+  runId         String?          @map("run_id") @db.Uuid
+  businessKey   String           @unique @map("business_key")
+  consumed      Int?
+  releaseReason String?          @map("release_reason")
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  finalizedAt   DateTime?        @map("finalized_at") @db.Timestamptz(3)
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  usageRecords UsageRecord[]
+
+  @@index([userId, status])
+  @@index([jobId])
+  @@map("credit_holds")
+}
+
+/// 追加式流水：触发器禁止 UPDATE / DELETE。business_key 唯一保证幂等。
+model CreditLedger {
+  id             String           @id @default(uuid()) @db.Uuid
+  userId         String           @map("user_id") @db.Uuid
+  businessKey    String           @unique @map("business_key")
+  type           CreditLedgerType
+  deltaAvailable Int              @map("delta_available")
+  deltaHeld      Int              @map("delta_held")
+  holdId         String?          @map("hold_id") @db.Uuid
+  jobId          String?          @map("job_id") @db.Uuid
+  runId          String?          @map("run_id") @db.Uuid
+  reversalOf     String?          @unique @map("reversal_of") @db.Uuid
+  actorId        String?          @map("actor_id") @db.Uuid
+  reason         String?
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([userId, createdAt])
+  @@index([holdId])
+  @@map("credit_ledger")
+}
+
+/// 价格版本：只能新建，触发器禁止 UPDATE。items 结构见 contracts PriceTable。
+model PriceVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  version       Int      @unique
+  items         Json
+  effectiveFrom DateTime @default(now()) @map("effective_from") @db.Timestamptz(3)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("price_versions")
+}
+
+/// 用量记录：每次模型或计费工具调用一条，idempotency_key 唯一防重复计量。
+model UsageRecord {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  holdId         String?   @map("hold_id") @db.Uuid
+  jobId          String?   @map("job_id") @db.Uuid
+  runId          String?   @map("run_id") @db.Uuid
+  nodeRunId      String?   @map("node_run_id") @db.Uuid
+  kind           UsageKind
+  provider       String
+  model          String?
+  inputTokens    Int       @default(0) @map("input_tokens")
+  outputTokens   Int       @default(0) @map("output_tokens")
+  units          Int       @default(0)
+  priceVersion   Int       @map("price_version")
+  credits        Int
+  idempotencyKey String    @unique @map("idempotency_key")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  hold CreditHold? @relation(fields: [holdId], references: [id], onDelete: Restrict)
+
+  @@index([holdId])
+  @@index([userId, createdAt])
+  @@map("usage_records")
+}
