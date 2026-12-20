@@ -18,6 +18,7 @@ import { DevModule } from './dev/dev.module.js';
 import { HealthModule } from './health/health.module.js';
 import { InfraModule } from './infra/infra.module.js';
 import { MailModule } from './mail/mail.module.js';
+import { RegistryModule } from './registry/registry.module.js';
 import { ToolsModule } from './tools/tools.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { UsersModule } from './users/users.module.js';
@@ -38,6 +39,7 @@ export class AppModule implements NestModule {
         UsersModule,
         CreditsModule,
         DevelopersModule,
+        RegistryModule,
         ToolsModule,
         HealthModule,
         ...(env.NODE_ENV === 'production' ? [] : [DevModule]),

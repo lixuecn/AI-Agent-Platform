@@ -226,7 +226,7 @@ function ProfileForm({ profile }: { profile: DeveloperProfileView }) {
 
 const LINK_ICONS: Record<string, ReactNode> = {
   '/developer/agents': <ApiOutlined />,
-  '/developer/agents/new': <AppstoreAddOutlined />,
+  '/developer/agents/register': <AppstoreAddOutlined />,
   '/developer/invocations': <HistoryOutlined />,
   '/developer/rewards': <GiftOutlined />,
   '/docs/agent-protocol': <FileTextOutlined />,

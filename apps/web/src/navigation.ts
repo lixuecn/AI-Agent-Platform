@@ -41,15 +41,15 @@ export const DEVELOPER_LINKS: (NavItem & { desc: string; ready: boolean })[] = [
     desc: '管理已注册的 Agent 服务与版本',
     auth: true,
     roles: DEVELOPER_ONLY,
-    ready: false,
+    ready: true,
   },
   {
-    path: '/developer/agents/new',
+    path: '/developer/agents/register',
     label: '注册服务',
     desc: '填写 Endpoint、能力与价格，提交审核',
     auth: true,
     roles: DEVELOPER_ONLY,
-    ready: false,
+    ready: true,
   },
   {
     path: '/developer/invocations',
@@ -74,6 +74,13 @@ export const DEVELOPER_LINKS: (NavItem & { desc: string; ready: boolean })[] = [
     ready: true,
   },
 ];
+
+/** 07：开发者服务页面（需要 DEVELOPER 角色）。 */
+export const DEVELOPER_AGENT_ROUTES = {
+  list: '/developer/agents',
+  register: '/developer/agents/register',
+  settings: '/developer/agents/:id/settings',
+} as const;
 
 export const PLACEHOLDER_ROUTES: NavItem[] = [
   ...NAV_ITEMS.filter((item) => !IMPLEMENTED.has(item.path)),

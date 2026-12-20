@@ -10,3 +10,4 @@ export * from './tools';
 export * from './agent-protocol';
 export * from './provider-contract';
 export * from './developers';
+export * from './registry';

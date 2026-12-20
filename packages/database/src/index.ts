@@ -5,3 +5,4 @@ export { CreditsError, type CreditsErrorCode } from './errors';
 export type { Db, TransactionClient } from './repositories/db';
 export * as credits from './repositories/credits';
 export * as usage from './repositories/usage';
+export * as registry from './repositories/registry';

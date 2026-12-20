@@ -416,3 +416,10 @@ button:focus-visible,
   overflow-x: auto;
   white-space: pre;
 }
+
+/* 07 Schema 编辑框 */
+.code-input textarea,
+textarea.code-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}

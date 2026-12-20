@@ -3,6 +3,7 @@ import { config } from 'dotenv';
 import { createPrismaClient } from '../src/client';
 import { type PriceTable, priceTableSchema } from '@agent-studio/contracts';
 import { createPriceVersion, withPriceVersionLock } from '../src/repositories/usage';
+import { seedCapabilities } from '../src/repositories/registry';
 
 config({ path: path.resolve(import.meta.dirname, '../../../.env'), quiet: true });
 
@@ -68,6 +69,8 @@ export async function seed(databaseUrl = process.env.DATABASE_URL ?? ''): Promis
       }
       return false;
     });
+    // 07 REQ-001：能力字典（只补缺失条目）
+    await seedCapabilities(prisma);
     if (skipped) console.warn('存在未来生效的价格版本，跳过内置价格补齐，请在价格管理中手动补充');
   } finally {
     await prisma.$disconnect();
@@ -76,7 +79,7 @@ export async function seed(databaseUrl = process.env.DATABASE_URL ?? ''): Promis
 
 const USAGE = `用法：pnpm --filter @agent-studio/database db:seed [--help]
 
-写入幂等种子数据（元数据、示例价格版本；已有价格时只补缺失条目，存在计划版本时跳过）。
+写入幂等种子数据（元数据、能力字典、示例价格版本；已有价格时只补缺失条目，存在计划版本时跳过）。
 读取环境变量 DATABASE_URL（未设置时读取仓库根目录 .env）。
 
 选项：

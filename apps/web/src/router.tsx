@@ -2,7 +2,15 @@ import type { ReactNode } from 'react';
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router-dom';
 import { RequireAuth, RequireRole } from './features/auth/guards';
 import { AppLayout } from './layouts/AppLayout';
-import { LEGACY_REDIRECTS, type NavItem, PLACEHOLDER_ROUTES } from './navigation';
+import {
+  DEVELOPER_AGENT_ROUTES,
+  LEGACY_REDIRECTS,
+  type NavItem,
+  PLACEHOLDER_ROUTES,
+} from './navigation';
+import { AgentList } from './pages/developer/agents/AgentList';
+import { AgentSettings } from './pages/developer/agents/AgentSettings';
+import { RegisterAgent } from './pages/developer/agents/RegisterAgent';
 import { DeveloperCenter } from './pages/developer/DeveloperCenter';
 import { AgentProtocolDocs } from './pages/docs/AgentProtocol';
 import { ForgotPassword } from './pages/auth/ForgotPassword';
@@ -34,6 +42,11 @@ export const routes: RouteObject[] = [
       { path: '/account/credits', element: guard({ auth: true }, <Credits />) },
       { path: '/developer', element: guard({ auth: true }, <DeveloperCenter />) },
       { path: '/docs/agent-protocol', element: <AgentProtocolDocs /> },
+      ...[
+        { path: DEVELOPER_AGENT_ROUTES.list, page: <AgentList /> },
+        { path: DEVELOPER_AGENT_ROUTES.register, page: <RegisterAgent /> },
+        { path: DEVELOPER_AGENT_ROUTES.settings, page: <AgentSettings /> },
+      ].map((r) => ({ path: r.path, element: guard({ roles: ['DEVELOPER'] }, r.page) })),
       ...LEGACY_REDIRECTS.map((r) => ({ path: r.path, element: <Navigate to={r.to} replace /> })),
       ...PLACEHOLDER_ROUTES.map((r) => ({
         path: r.path,

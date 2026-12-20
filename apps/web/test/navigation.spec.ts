@@ -31,8 +31,7 @@ describe('06 REQ-006 主导航', () => {
     const paths = [...NAV_ITEMS, ...PLACEHOLDER_ROUTES].map((i) => i.path);
     expect(paths.some((p) => p.startsWith('/my/'))).toBe(false);
     expect(LEGACY_REDIRECTS).toContainEqual({ path: '/my/agents', to: '/developer/agents' });
-    expect(PLACEHOLDER_ROUTES.find((r) => r.path === '/developer/agents')?.roles).toEqual([
-      'DEVELOPER',
-    ]);
+    // 07 起 /developer/agents 是真实页面，不再是占位路由
+    expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/developer/agents'))).toBe(false);
   });
 });

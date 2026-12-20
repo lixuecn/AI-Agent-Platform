@@ -54,6 +54,7 @@ model User {
   usageRecords     UsageRecord[]
   developerProfile DeveloperProfile?    @relation("DeveloperProfileUser")
   reviewedProfiles DeveloperProfile[]   @relation("DeveloperProfileReviewer")
+  agents           Agent[]
 
   @@map("users")
 }
@@ -284,4 +285,148 @@ model DeveloperProfile {
 
   @@index([status, submittedAt])
   @@map("developer_profiles")
+}
+
+// ───────────── 07 Agent Registry ─────────────
+
+/// 能力字典（07 REQ-001）：由种子与管理员维护，Agent 只能声明启用的能力。
+model Capability {
+  id          String  @id
+  name        String
+  category    String
+  description String  @default("")
+  enabled     Boolean @default(true)
+  sortOrder   Int     @default(0) @map("sort_order")
+
+  agentCapabilities AgentCapability[]
+
+  @@map("capabilities")
+}
+
+enum AgentStatus {
+  DRAFT
+  VERIFYING
+  IN_REVIEW
+  REJECTED
+  PUBLISHED
+  PAUSED
+  DISABLED
+}
+
+enum AgentDraftStatus {
+  CLEAN
+  EDITING
+  VERIFYING
+  IN_REVIEW
+  REJECTED
+}
+
+enum AgentVisibility {
+  PRIVATE
+  PUBLIC
+}
+
+enum AgentVersionStatus {
+  ACTIVE
+  SUPERSEDED
+}
+
+/// Agent 主体（07 DES-001）：工作草稿以 JSON 保存（用 contracts 的 Zod 规则校验），发布时冻结为 AgentVersion。
+/// status 为 PRD §4.4 的整体状态；draftStatus 为工作草稿相对当前版本的状态（已发布 Agent 的修改走新版本）。
+model Agent {
+  id                 String           @id @default(uuid()) @db.Uuid
+  developerId        String           @map("developer_id") @db.Uuid
+  name               String
+  status             AgentStatus      @default(DRAFT)
+  draftStatus        AgentDraftStatus @default(EDITING) @map("draft_status")
+  /// 当前发布版本的可见性（未发布时为空）。
+  visibility         AgentVisibility?
+  currentVersionId   String?          @unique @map("current_version_id") @db.Uuid
+  draft              Json
+  draftRevision      Int              @default(1) @map("draft_revision")
+  /// 每次提交审核加 1：审核请求必须携带提交时的轮次，旧轮次的批准或驳回无效
+  reviewRound        Int              @default(0) @map("review_round")
+  /// 影响归属验证的字段（地址、协议）最近一次变化时间，08 的验证必须晚于它。
+  endpointChangedAt  DateTime         @default(now()) @map("endpoint_changed_at") @db.Timestamptz(3)
+  reviewNote         String?          @map("review_note")
+  submittedAt        DateTime?        @map("submitted_at") @db.Timestamptz(3)
+  pausedAt           DateTime?        @map("paused_at") @db.Timestamptz(3)
+  disabledAt         DateTime?        @map("disabled_at") @db.Timestamptz(3)
+  disabledReason     String?          @map("disabled_reason")
+  /// 被禁用前的状态，解除禁用时恢复。
+  disabledFromStatus AgentStatus?     @map("disabled_from_status")
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  developer      User           @relation(fields: [developerId], references: [id], onDelete: Restrict)
+  currentVersion AgentVersion?  @relation("AgentCurrentVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
+  versions       AgentVersion[] @relation("AgentVersions")
+
+  @@index([developerId, updatedAt])
+  @@index([status, visibility])
+  @@index([draftStatus, submittedAt])
+  @@map("agents")
+}
+
+/// 不可变发布版本（07 REQ-004）：除 status（ACTIVE → SUPERSEDED）外所有列由触发器禁止修改，禁止删除。
+model AgentVersion {
+  id              String             @id @default(uuid()) @db.Uuid
+  agentId         String             @map("agent_id") @db.Uuid
+  version         Int
+  snapshot        Json
+  protocolVersion String             @map("protocol_version")
+  executionMode   String             @map("execution_mode")
+  visibility      AgentVisibility
+  priceMode       String             @map("price_mode")
+  priceCredits    Int                @map("price_credits")
+  /// 11 的价格版本引用；11 接入前为空。
+  priceVersionId  String?            @map("price_version_id")
+  limits          Json
+  dataPolicy      String             @map("data_policy")
+  credentialRef   String?            @map("credential_ref")
+  status          AgentVersionStatus @default(ACTIVE)
+  publishedAt     DateTime           @default(now()) @map("published_at") @db.Timestamptz(3)
+  publishedById   String?            @map("published_by") @db.Uuid
+
+  agent        Agent             @relation("AgentVersions", fields: [agentId], references: [id], onDelete: Restrict)
+  currentOf    Agent?            @relation("AgentCurrentVersion")
+  endpoint     AgentEndpoint?
+  capabilities AgentCapability[]
+
+  @@unique([agentId, version])
+  @@index([agentId, status])
+  @@map("agent_versions")
+}
+
+/// 版本的 Endpoint（不可变）。多个 Agent 可共用同一主机。
+model AgentEndpoint {
+  id                String    @id @default(uuid()) @db.Uuid
+  agentVersionId    String    @unique @map("agent_version_id") @db.Uuid
+  agentId           String    @map("agent_id") @db.Uuid
+  executeUrl        String    @map("execute_url")
+  healthUrl         String    @map("health_url")
+  statusUrlTemplate String?   @map("status_url_template")
+  cancelUrlTemplate String?   @map("cancel_url_template")
+  host              String
+  verifiedAt        DateTime? @map("verified_at") @db.Timestamptz(3)
+
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+
+  @@index([host])
+  @@map("agent_endpoints")
+}
+
+/// 版本声明的能力及其输入、输出 Schema（不可变）。
+model AgentCapability {
+  agentVersionId String @map("agent_version_id") @db.Uuid
+  capabilityId   String @map("capability_id")
+  inputSchema    Json   @map("input_schema")
+  outputSchema   Json   @map("output_schema")
+
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+  capability   Capability   @relation(fields: [capabilityId], references: [id], onDelete: Restrict)
+
+  @@id([agentVersionId, capabilityId])
+  @@index([capabilityId])
+  @@map("agent_capabilities")
 }

@@ -68,6 +68,9 @@ importers:
       '@node-rs/argon2':
         specifier: ^2.2.2
         version: 2.2.2
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
       bullmq:
         specifier: ^6.8.0
         version: 6.8.0(ioredis@6.2.0)(pg@8.23.1)

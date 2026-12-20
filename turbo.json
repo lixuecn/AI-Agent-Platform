@@ -25,7 +25,8 @@
     "IMAGE_API_BASE_URL",
     "IMAGE_API_KEY",
     "IMAGE_MODEL",
-    "IMAGE_DOWNLOAD_HOSTS"
+    "IMAGE_DOWNLOAD_HOSTS",
+    "AGENT_ALLOW_INSECURE_ENDPOINTS"
   ],
   "tasks": {
     "build": {

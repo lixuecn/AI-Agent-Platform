@@ -31,6 +31,11 @@ export const envSchema = z.object({
   IMAGE_API_KEY: z.string().min(1).optional(),
   IMAGE_MODEL: z.string().min(1).optional(),
   IMAGE_DOWNLOAD_HOSTS: z.string().optional(),
+  // 07：本地/测试模式允许注册 http 与非默认端口的 Agent 地址；生产环境禁止开启
+  AGENT_ALLOW_INSECURE_ENDPOINTS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 /** 跨字段约束：生产环境禁止 log 邮件（会把重置链接写进日志），smtp 必须配置 SMTP_URL。 */
@@ -40,6 +45,13 @@ const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
     for (const issue of image.error.issues) ctx.addIssue({ ...issue, code: 'custom' });
   if (env.NODE_ENV === 'production' && env.MAIL_TRANSPORT === 'log') {
     ctx.addIssue({ code: 'custom', path: ['MAIL_TRANSPORT'], message: 'production requires smtp' });
+  }
+  if (env.NODE_ENV === 'production' && env.AGENT_ALLOW_INSECURE_ENDPOINTS) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AGENT_ALLOW_INSECURE_ENDPOINTS'],
+      message: 'must not be enabled in production',
+    });
   }
   if (env.MAIL_TRANSPORT === 'smtp' && !env.SMTP_URL) {
     ctx.addIssue({

@@ -20,6 +20,8 @@ export const ErrorCode = {
   INVALID_FILE: 'INVALID_FILE',
   // 03 积分
   PRICE_NOT_CONFIGURED: 'PRICE_NOT_CONFIGURED',
+  // 07 Agent Registry：提交审核的前置条件未满足（details 列出未满足项）
+  PUBLISH_PREREQUISITES_UNMET: 'PUBLISH_PREREQUISITES_UNMET',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -43,6 +45,7 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   INVALID_CURRENT_PASSWORD: 400,
   INVALID_FILE: 400,
   PRICE_NOT_CONFIGURED: 422,
+  PUBLISH_PREREQUISITES_UNMET: 422,
 };
 
 export interface ErrorDetail {

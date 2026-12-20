@@ -1,0 +1,80 @@
+import { CAPABILITY_SEEDS, type ExecutableReason } from '@agent-studio/contracts';
+import type { AgentVersion, AgentEndpoint, AgentCapability } from '../generated/prisma/client';
+import type { Db } from './db';
+
+/** 幂等写入 P0 能力字典（07 REQ-001）：只补缺失条目，不覆盖管理员修改过的名称与启用状态。 */
+export async function seedCapabilities(db: Db): Promise<void> {
+  for (const [i, c] of CAPABILITY_SEEDS.entries()) {
+    await db.capability.upsert({
+      where: { id: c.id },
+      create: { ...c, sortOrder: i },
+      update: {},
+    });
+  }
+}
+
+export type HealthState = 'UNKNOWN' | 'ONLINE' | 'DEGRADED' | 'OFFLINE';
+
+export interface ExecutableVersion {
+  agentId: string;
+  developerId: string;
+  version: AgentVersion & { endpoint: AgentEndpoint | null; capabilities: AgentCapability[] };
+}
+
+export type ExecutableResult =
+  { ok: true; value: ExecutableVersion } | { ok: false; reason: ExecutableReason };
+
+export interface ResolveOptions {
+  /**
+   * 指定版本号（运行中的调用锁定版本）；省略时取当前版本。
+   * 指定版本时仍按 Agent 当前状态与可见性判定；已建立调用的历史版本授权由调用记录（12/13）负责。
+   */
+  version?: number;
+  /** 访问者用户 ID：私有 Agent 只对所有者可见。 */
+  viewerId?: string | null;
+  /** 健康状态（10 提供）；未接入时视为 UNKNOWN（可用）。 */
+  healthOf?: (agentId: string) => Promise<HealthState>;
+}
+
+/**
+ * 可执行判定（07 REQ-006）：供市场、调度、网关调用。
+ * 依次检查：存在、禁用、暂停、已发布、开发者身份有效、可见性、健康；指定版本时该版本必须属于此 Agent。
+ */
+export async function resolveExecutableVersion(
+  db: Db,
+  agentId: string,
+  opts: ResolveOptions = {},
+): Promise<ExecutableResult> {
+  const agent = await db.agent.findUnique({
+    where: { id: agentId },
+    include: { developer: { include: { developerProfile: true } } },
+  });
+  if (!agent) return { ok: false, reason: 'NOT_FOUND' };
+  if (agent.status === 'DISABLED') return { ok: false, reason: 'DISABLED' };
+  if (agent.status === 'PAUSED') return { ok: false, reason: 'PAUSED' };
+  if (agent.status !== 'PUBLISHED' || !agent.currentVersionId)
+    return { ok: false, reason: 'NOT_PUBLISHED' };
+  const dev = agent.developer;
+  if (
+    dev.status !== 'ACTIVE' ||
+    !dev.roles.includes('DEVELOPER') ||
+    dev.developerProfile?.status !== 'APPROVED'
+  )
+    return { ok: false, reason: 'DEVELOPER_INACTIVE' };
+
+  const version = await db.agentVersion.findFirst({
+    where:
+      opts.version === undefined
+        ? { id: agent.currentVersionId }
+        : { agentId, version: opts.version },
+    include: { endpoint: true, capabilities: true },
+  });
+  if (!version) return { ok: false, reason: 'NOT_PUBLISHED' };
+  // 可见性同时看当前版本与所取版本：指定公开的旧版本号不能绕过当前已改为私有的设置
+  const isOwner = opts.viewerId === agent.developerId;
+  if ((version.visibility === 'PRIVATE' || agent.visibility !== 'PUBLIC') && !isOwner)
+    return { ok: false, reason: 'PRIVATE' };
+  const health = opts.healthOf ? await opts.healthOf(agentId) : 'UNKNOWN';
+  if (health === 'OFFLINE') return { ok: false, reason: 'OFFLINE' };
+  return { ok: true, value: { agentId, developerId: agent.developerId, version } };
+}
