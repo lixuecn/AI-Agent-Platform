@@ -25,7 +25,7 @@
   - 接口与数据变化：新增 5 张表。
   - 验证方式：`registry-constraints.int-spec.ts`（唯一约束、冻结列不可改）。
   - 完成证据：已完成。迁移 `20261220082244_registry`（5 张表、`agent_versions_frozen` 触发器、Endpoint/能力 `forbid_mutation`、每个 Agent 至多一个 ACTIVE 版本的部分唯一索引、状态 CHECK）与 `20261220120000_registry_hardening`（CR 修复：`review_round` 及回填；版本行只允许 ACTIVE→SUPERSEDED 更新，空操作更新也拒绝；`agent_version_children_sealed` 触发器要求 Endpoint 与能力只能在创建版本的同一事务写入）。能力种子 `seedCapabilities` 幂等且不覆盖管理员修改。**与原方案的差异**：
-    - Agent 增加 `draftStatus`（CLEAN/EDITING/VERIFYING/IN_REVIEW/REJECTED）区分已发布 Agent 的待发布修改，`status` 保持 PRD §4.4 总体状态；增加 `endpointChangedAt`（判定需重新验证归属）、`reviewRound`（审核轮次）、`submittedAt`、`reviewNote`、`disabledFromStatus`。
+    - Agent 增加 `draftStatus`（CLEAN/EDITING/VERIFYING/IN_REVIEW/REJECTED）区分已发布 Agent 的待发布修改，`status` 保持 PRD §4.4 总体状态；（原 `endpointChangedAt` 已在 08 移除：重新验证改为按主机判定，见 requirements 待确认项 5；阻塞码 `OWNERSHIP_REVERIFY_REQUIRED` 改为 `OWNERSHIP_EXPIRED`）、`reviewRound`（审核轮次）、`submittedAt`、`reviewNote`、`disabledFromStatus`。
     - `AgentVersion` 增加冻结的 `visibility`、`priceMode`、`priceCredits`；`priceVersionId` 在 11 接入前为空。
     - Endpoint 只挂在版本上（`agentVersionId` 必填），草稿地址保存在 `Agent.draft`；`verifiedAt` 由 08 提供，不放在本表。
   - 验证结果：`registry-constraints.int-spec.ts` 8 项通过（含封存与空操作更新回归，已确认删除封存触发器时用例失败）；迁移升级路径在临时库验证（审核中的记录回填为第 1 轮）。

@@ -47,14 +47,16 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  sessions         Session[]
-  resetTokens      PasswordResetToken[]
-  creditAccount    CreditAccount?
-  creditHolds      CreditHold[]
-  usageRecords     UsageRecord[]
-  developerProfile DeveloperProfile?    @relation("DeveloperProfileUser")
-  reviewedProfiles DeveloperProfile[]   @relation("DeveloperProfileReviewer")
-  agents           Agent[]
+  sessions          Session[]
+  resetTokens       PasswordResetToken[]
+  creditAccount     CreditAccount?
+  creditHolds       CreditHold[]
+  usageRecords      UsageRecord[]
+  developerProfile  DeveloperProfile?    @relation("DeveloperProfileUser")
+  reviewedProfiles  DeveloperProfile[]   @relation("DeveloperProfileReviewer")
+  agents            Agent[]
+  hostVerifications HostVerification[]
+  agentCredentials  AgentCredential[]
 
   @@map("users")
 }
@@ -346,8 +348,6 @@ model Agent {
   draftRevision      Int              @default(1) @map("draft_revision")
   /// 每次提交审核加 1：审核请求必须携带提交时的轮次，旧轮次的批准或驳回无效
   reviewRound        Int              @default(0) @map("review_round")
-  /// 影响归属验证的字段（地址、协议）最近一次变化时间，08 的验证必须晚于它。
-  endpointChangedAt  DateTime         @default(now()) @map("endpoint_changed_at") @db.Timestamptz(3)
   reviewNote         String?          @map("review_note")
   submittedAt        DateTime?        @map("submitted_at") @db.Timestamptz(3)
   pausedAt           DateTime?        @map("paused_at") @db.Timestamptz(3)
@@ -358,9 +358,10 @@ model Agent {
   createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  developer      User           @relation(fields: [developerId], references: [id], onDelete: Restrict)
-  currentVersion AgentVersion?  @relation("AgentCurrentVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
-  versions       AgentVersion[] @relation("AgentVersions")
+  developer      User             @relation(fields: [developerId], references: [id], onDelete: Restrict)
+  currentVersion AgentVersion?    @relation("AgentCurrentVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
+  versions       AgentVersion[]   @relation("AgentVersions")
+  credential     AgentCredential?
 
   @@index([developerId, updatedAt])
   @@index([status, visibility])
@@ -429,4 +430,98 @@ model AgentCapability {
   @@id([agentVersionId, capabilityId])
   @@index([capabilityId])
   @@map("agent_capabilities")
+}
+
+// ───────────── 08 归属验证与凭据 ─────────────
+
+enum HostVerificationMethod {
+  DNS
+  HTTP
+}
+
+enum HostVerificationStatus {
+  PENDING
+  VERIFIED
+}
+
+/// 域名归属验证（08 REQ-001）：绑定“开发者 + 主机名”，验证通过后 180 天内该开发者的所有服务可复用。
+/// 挑战值会公开发布在 DNS 或挑战文件中，不是秘密，按原值保存以便再次展示。
+model HostVerification {
+  id             String                 @id @default(uuid()) @db.Uuid
+  developerId    String                 @map("developer_id") @db.Uuid
+  /// 发起验证的服务（仅用于审计与展示）
+  agentId        String?                @map("agent_id") @db.Uuid
+  /// 小写主机名，不含端口
+  host           String
+  method         HostVerificationMethod
+  challengeValue String                 @map("challenge_value")
+  status         HostVerificationStatus @default(PENDING)
+  /// 挑战有效期（72 小时），过期后检查返回 410
+  expiresAt      DateTime               @map("expires_at") @db.Timestamptz(3)
+  verifiedAt     DateTime?              @map("verified_at") @db.Timestamptz(3)
+  /// 验证结果可复用到此时间（180 天）
+  validUntil     DateTime?              @map("valid_until") @db.Timestamptz(3)
+  /// 验证证据摘要：方式、检查位置、挑战值摘要
+  evidence       Json?
+  lastCheckedAt  DateTime?              @map("last_checked_at") @db.Timestamptz(3)
+  lastError      String?                @map("last_error")
+  createdAt      DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  developer User @relation(fields: [developerId], references: [id], onDelete: Cascade)
+
+  @@index([developerId, host, status])
+  @@index([host, status])
+  @@map("host_verifications")
+}
+
+enum AgentCredentialStatus {
+  ACTIVE
+  REVOKED
+}
+
+/// 服务访问凭据（08 REQ-002）：id 即 credentialRef，替换时保持不变；发布版本引用它而非明文。
+model AgentCredential {
+  id             String                @id @default(uuid()) @db.Uuid
+  developerId    String                @map("developer_id") @db.Uuid
+  agentId        String                @unique @map("agent_id") @db.Uuid
+  authType       String                @default("bearer") @map("auth_type")
+  status         AgentCredentialStatus @default(ACTIVE)
+  currentVersion Int                   @default(0) @map("current_version")
+  /// 每次写入、替换、撤销加 1：写入请求必须携带看到的修订号，防止旧页面（或离线后恢复）覆盖撤销
+  revision       Int                   @default(0)
+  /// 最近一次写入的末尾 4 位
+  maskedTail     String?               @map("masked_tail")
+  revokedAt      DateTime?             @map("revoked_at") @db.Timestamptz(3)
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  developer User                     @relation(fields: [developerId], references: [id], onDelete: Restrict)
+  agent     Agent                    @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  versions  AgentCredentialVersion[]
+
+  @@map("agent_credentials")
+}
+
+/// 凭据密文版本：信封加密（数据密钥 AES-256-GCM 加密凭据，主密钥加密数据密钥）。
+/// 每个主机最多一个可解密版本；同主机替换或撤销时立即销毁旧密文与包装后的数据密钥（加密粉碎）。
+model AgentCredentialVersion {
+  id           String    @id @default(uuid()) @db.Uuid
+  credentialId String    @map("credential_id") @db.Uuid
+  version      Int
+  ciphertext   Bytes?
+  iv           Bytes?
+  authTag      Bytes?    @map("auth_tag")
+  wrappedKey   Bytes?    @map("wrapped_key")
+  keyVersion   Int       @map("key_version")
+  /// 凭据授权的目标主机名（规范化）：只有执行地址为该主机的版本能解密，换主机需单独配置
+  host         String
+  maskedTail   String    @map("masked_tail")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  destroyedAt  DateTime? @map("destroyed_at") @db.Timestamptz(3)
+
+  credential AgentCredential @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+
+  @@unique([credentialId, version])
+  @@map("agent_credential_versions")
 }

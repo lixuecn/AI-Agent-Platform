@@ -1,6 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AgentDetailView, AgentSummaryView, CapabilityView } from '@agent-studio/contracts';
-import { api } from '../../lib/api-client';
+import { useCallback } from 'react';
+import type {
+  AgentDetailView,
+  AgentSummaryView,
+  CapabilityView,
+  CredentialView,
+  OwnershipView,
+  VerificationMethod,
+} from '@agent-studio/contracts';
+import { ApiError, api } from '../../lib/api-client';
 import { useSession } from '../auth/session';
 
 /** 缓存按会话用户隔离（06 的教训：换号后不显示上一个账号的数据）。 */
@@ -72,3 +80,112 @@ export const usePauseAgent = (id: string) =>
 
 export const useResumeAgent = (id: string) =>
   useAgentMutation(() => api.post<AgentDetailView>(`/developer/agents/${id}/resume`));
+
+// ───────────── 08 归属验证与服务凭据 ─────────────
+
+/** 归属验证状态随草稿执行地址变化：查询键带上草稿版本，保存草稿后自动重新读取。 */
+export function useOwnership(id: string, draftRevision: number) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...REGISTRY_KEY, scope, 'ownership', id, draftRevision],
+    queryFn: () => api.get<OwnershipView>(`/developer/agents/${id}/verify`),
+    enabled: !!scope,
+  });
+}
+
+/** 归属与凭据变化会改变提交前置条件：成功后刷新服务详情。 */
+function useAccessMutation<V, R>(
+  id: string,
+  key: 'ownership' | 'credential',
+  fn: (v: V) => Promise<R>,
+) {
+  const qc = useQueryClient();
+  const scope = useScope();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (data) => {
+      if (key === 'ownership')
+        qc.setQueriesData({ queryKey: [...REGISTRY_KEY, scope, 'ownership', id] }, data);
+      else qc.setQueryData([...REGISTRY_KEY, scope, 'credential', id], data);
+      void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
+    },
+    onError: () => {
+      // 检查失败会记录最近一次错误：重新读取以显示
+      void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, key, id] });
+    },
+  });
+}
+
+export const useCreateChallenge = (id: string) =>
+  useAccessMutation(id, 'ownership', (method: VerificationMethod) =>
+    api.post<OwnershipView>(`/developer/agents/${id}/verify`, { method }),
+  );
+
+export const useCheckOwnership = (id: string) =>
+  useAccessMutation(id, 'ownership', () =>
+    api.post<OwnershipView>(`/developer/agents/${id}/verify`, { action: 'check' }),
+  );
+
+/** 凭据按执行地址主机绑定：草稿版本变化（可能换了主机）时重新读取。 */
+export function useCredential(id: string, draftRevision: number) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...REGISTRY_KEY, scope, 'credential', id, draftRevision],
+    // 未配置时接口返回空响应体：TanStack Query 不接受 undefined，转为 null
+    queryFn: async () =>
+      (await api.get<CredentialView | null>(`/developer/agents/${id}/credentials`)) ?? null,
+    enabled: !!scope,
+  });
+}
+
+/**
+ * 写入凭据。故意不用 useMutation：mutation 缓存会保留 variables（明文），离线时还会排队稍后重放，
+ * 可能在撤销之后把旧凭据写回去。这里直接请求，明文只存在于这次调用；携带 expectedRevision，冲突时刷新。
+ */
+export function useSaveCredential(id: string) {
+  const qc = useQueryClient();
+  const scope = useScope();
+  return useCallback(
+    async (
+      secret: string,
+      expectedRevision: number,
+      expectedHost: string,
+    ): Promise<CredentialView> => {
+      const credentialKey = [...REGISTRY_KEY, scope, 'credential', id];
+      try {
+        const view = await api.post<CredentialView>(`/developer/agents/${id}/credentials`, {
+          authType: 'bearer',
+          secret,
+          expectedRevision,
+          expectedHost,
+        });
+        // 不按前缀写入缓存（不同草稿版本可能对应不同主机），统一重新读取
+        void qc.invalidateQueries({ queryKey: credentialKey });
+        void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
+        return view;
+      } catch (err) {
+        // 冲突可能是主机已在别处变更：凭据与 Agent 详情一起刷新，页面主机与视图主机保持一致
+        if (err instanceof ApiError && err.status === 409) {
+          void qc.invalidateQueries({ queryKey: credentialKey });
+          void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
+        }
+        throw err;
+      }
+    },
+    [qc, scope, id],
+  );
+}
+
+/** 撤销携带确认时看到的修订号：晚到或重放的撤销不会销毁之后写入的新凭据（409 时刷新）。 */
+export function useRevokeCredential(id: string) {
+  const qc = useQueryClient();
+  const scope = useScope();
+  return useMutation({
+    mutationFn: (expectedRevision: number) =>
+      api.delete<void>(`/developer/agents/${id}/credentials?expectedRevision=${expectedRevision}`),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'credential', id] });
+      void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
+    },
+  });
+}

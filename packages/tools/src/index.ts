@@ -15,3 +15,4 @@ export * from './providers/openai-compatible-image';
 export * from './providers/config';
 export * from './providers/image-validate';
 export { builtinDefinitions, syncBuiltinTools } from './seed-sync';
+export { safeHttpsGet, isBlockedAddress, type HostLookup } from './providers/safe-download';

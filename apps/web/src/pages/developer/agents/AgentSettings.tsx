@@ -29,6 +29,7 @@ import {
 import { AgentStatusTag, DraftStatusTag, HealthTag } from '../../../features/registry/labels';
 import { ApiError } from '../../../lib/api-client';
 import { usePageTitle } from '../../../lib/use-page-title';
+import { AccessPanel } from './AccessPanel';
 import {
   AgentDraftForm,
   applyDraftErrors,
@@ -295,7 +296,7 @@ function Versions({ versions }: { versions: AgentVersionView[] }) {
   );
 }
 
-/** 服务配置（07 REQ-007）：编辑草稿、查看版本、提交审核、暂停与恢复。 */
+/** 服务配置（07 REQ-007、08 REQ-005）：编辑草稿、归属验证与凭据、查看版本、提交审核、暂停与恢复。 */
 export function AgentSettings() {
   const { id = '' } = useParams();
   const agent = useAgent(id);
@@ -342,6 +343,11 @@ export function AgentSettings() {
             key: 'draft',
             label: '配置',
             children: <DraftEditor key={a.id} agent={a} dirty={dirty} onDirtyChange={setDirty} />,
+          },
+          {
+            key: 'access',
+            label: '接入',
+            children: <AccessPanel agent={a} />,
           },
           {
             key: 'publish',

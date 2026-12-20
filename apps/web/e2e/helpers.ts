@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { Redis } from 'ioredis';
+import { createPrismaClient, registry } from '@agent-studio/database';
 import { assertIsolatedRedis, rootEnv } from '../../../vitest.env.mjs';
 
 export const PASSWORD = 'Passw0rd123';
@@ -44,4 +45,27 @@ export async function loginViaUi(page: Page, email: string, password = PASSWORD)
   await page.getByLabel('邮箱').fill(email);
   await page.getByLabel('密码').fill(password);
   await page.getByRole('main').getByRole('button', { name: '登录', exact: true }).click();
+}
+
+/** 通过接口注册后直接写库成为已获批开发者，并补齐能力字典。 */
+export async function becomeDeveloper(page: Page, prefix: string): Promise<void> {
+  const email = await registerViaApi(page, prefix);
+  const me = await (await page.request.get('/api/v1/users/me')).json();
+  const prisma = createPrismaClient(rootEnv().DATABASE_URL_TEST!);
+  try {
+    await registry.seedCapabilities(prisma);
+    await prisma.developerProfile.create({
+      data: {
+        userId: me.id,
+        displayName: email,
+        displayNameKey: email,
+        contactEmail: email,
+        serviceIntro: 'E2E 开发者服务说明',
+        status: 'APPROVED',
+      },
+    });
+    await prisma.user.update({ where: { id: me.id }, data: { roles: ['USER', 'DEVELOPER'] } });
+  } finally {
+    await prisma.$disconnect();
+  }
 }

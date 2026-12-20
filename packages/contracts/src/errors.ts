@@ -22,6 +22,9 @@ export const ErrorCode = {
   PRICE_NOT_CONFIGURED: 'PRICE_NOT_CONFIGURED',
   // 07 Agent Registry：提交审核的前置条件未满足（details 列出未满足项）
   PUBLISH_PREREQUISITES_UNMET: 'PUBLISH_PREREQUISITES_UNMET',
+  // 08
+  CHALLENGE_EXPIRED: 'CHALLENGE_EXPIRED',
+  VERIFICATION_FAILED: 'VERIFICATION_FAILED',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -46,6 +49,8 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   INVALID_FILE: 400,
   PRICE_NOT_CONFIGURED: 422,
   PUBLISH_PREREQUISITES_UNMET: 422,
+  CHALLENGE_EXPIRED: 410,
+  VERIFICATION_FAILED: 422,
 };
 
 export interface ErrorDetail {

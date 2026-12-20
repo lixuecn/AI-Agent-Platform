@@ -26,38 +26,60 @@
     "IMAGE_API_KEY",
     "IMAGE_MODEL",
     "IMAGE_DOWNLOAD_HOSTS",
-    "AGENT_ALLOW_INSECURE_ENDPOINTS"
+    "AGENT_ALLOW_INSECURE_ENDPOINTS",
+    "CREDENTIALS_MASTER_KEY",
+    "VERIFICATION_STUB_FILE"
   ],
   "tasks": {
     "build": {
-      "dependsOn": ["^build"],
-      "outputs": ["dist/**"]
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        "dist/**"
+      ]
     },
     "dev": {
-      "dependsOn": ["^build"],
+      "dependsOn": [
+        "^build"
+      ],
       "cache": false,
       "persistent": true
     },
     "lint": {
-      "dependsOn": ["^build"]
+      "dependsOn": [
+        "^build"
+      ]
     },
     "typecheck": {
-      "dependsOn": ["^build"]
+      "dependsOn": [
+        "^build"
+      ]
     },
     "test": {
-      "dependsOn": ["^build"],
+      "dependsOn": [
+        "^build"
+      ],
       "cache": false
     },
     "@agent-studio/api#test": {
-      "dependsOn": ["^build", "@agent-studio/worker#build"],
+      "dependsOn": [
+        "^build",
+        "@agent-studio/worker#build"
+      ],
       "cache": false
     },
     "test:e2e": {
-      "dependsOn": ["^build"],
+      "dependsOn": [
+        "^build"
+      ],
       "cache": false
     },
     "@agent-studio/database#typecheck": {
-      "dependsOn": ["^build", "build"]
+      "dependsOn": [
+        "^build",
+        "build"
+      ]
     }
   }
 }

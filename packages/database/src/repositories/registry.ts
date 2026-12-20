@@ -1,16 +1,19 @@
-import { CAPABILITY_SEEDS, type ExecutableReason } from '@agent-studio/contracts';
+import {
+  CAPABILITY_SEEDS,
+  type ExecutableReason,
+  normalizeHostname,
+} from '@agent-studio/contracts';
 import type { AgentVersion, AgentEndpoint, AgentCapability } from '../generated/prisma/client';
 import type { Db } from './db';
 
 /** 幂等写入 P0 能力字典（07 REQ-001）：只补缺失条目，不覆盖管理员修改过的名称与启用状态。 */
 export async function seedCapabilities(db: Db): Promise<void> {
-  for (const [i, c] of CAPABILITY_SEEDS.entries()) {
-    await db.capability.upsert({
-      where: { id: c.id },
-      create: { ...c, sortOrder: i },
-      update: {},
-    });
-  }
+  // ON CONFLICT DO NOTHING：并发调用（多个 E2E worker 同时初始化）不会因主键冲突失败；
+  // Prisma 的 upsert 是先查后插，并发时会撞主键
+  await db.capability.createMany({
+    data: CAPABILITY_SEEDS.map((c, i) => ({ ...c, sortOrder: i })),
+    skipDuplicates: true,
+  });
 }
 
 export type HealthState = 'UNKNOWN' | 'ONLINE' | 'DEGRADED' | 'OFFLINE';
@@ -38,7 +41,7 @@ export interface ResolveOptions {
 
 /**
  * 可执行判定（07 REQ-006）：供市场、调度、网关调用。
- * 依次检查：存在、禁用、暂停、已发布、开发者身份有效、可见性、健康；指定版本时该版本必须属于此 Agent。
+ * 依次检查：存在、禁用、暂停、已发布、开发者身份有效、可见性、凭据有效、健康；指定版本时该版本必须属于此 Agent。
  */
 export async function resolveExecutableVersion(
   db: Db,
@@ -74,6 +77,20 @@ export async function resolveExecutableVersion(
   const isOwner = opts.viewerId === agent.developerId;
   if ((version.visibility === 'PRIVATE' || agent.visibility !== 'PUBLIC') && !isOwner)
     return { ok: false, reason: 'PRIVATE' };
+  // 08：版本引用的凭据必须有效，且在该版本的执行主机上有可解密版本（撤销或未授权的主机一律不可执行）
+  const host = normalizeHostname(version.endpoint?.executeUrl);
+  const credential =
+    version.credentialRef && host
+      ? await db.agentCredential.findFirst({
+          where: {
+            id: version.credentialRef,
+            status: 'ACTIVE',
+            versions: { some: { host, destroyedAt: null } },
+          },
+          select: { id: true },
+        })
+      : null;
+  if (!credential) return { ok: false, reason: 'CREDENTIAL_REVOKED' };
   const health = opts.healthOf ? await opts.healthOf(agentId) : 'UNKNOWN';
   if (health === 'OFFLINE') return { ok: false, reason: 'OFFLINE' };
   return { ok: true, value: { agentId, developerId: agent.developerId, version } };

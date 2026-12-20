@@ -31,13 +31,37 @@ export async function makeDeveloper(prisma: PrismaClient, approved = true) {
 export async function makePublishedAgent(
   prisma: PrismaClient,
   developerId: string,
-  opts: { visibility?: 'PUBLIC' | 'PRIVATE'; host?: string } = {},
+  opts: { visibility?: 'PUBLIC' | 'PRIVATE'; host?: string; withCredential?: boolean } = {},
 ) {
   await seedCapabilities(prisma);
   const host = opts.host ?? 'agent.example.com';
   const agent = await prisma.agent.create({
     data: { developerId, name: 'Fixture Agent', draft: {}, draftStatus: 'CLEAN', status: 'DRAFT' },
   });
+  // 默认附带一个有效凭据（无密文，只用于可执行判定）
+  const credential =
+    opts.withCredential === false
+      ? null
+      : await prisma.agentCredential.create({
+          data: {
+            agentId: agent.id,
+            developerId,
+            maskedTail: 'test',
+            // 占位密文（不会被解密），只用于“该主机已配置凭据”的可执行判定
+            versions: {
+              create: {
+                version: 1,
+                host,
+                ciphertext: new Uint8Array([1]),
+                iv: new Uint8Array(12),
+                authTag: new Uint8Array(16),
+                wrappedKey: new Uint8Array(60),
+                keyVersion: 1,
+                maskedTail: 'test',
+              },
+            },
+          },
+        });
   const version = await prisma.agentVersion.create({
     data: {
       agentId: agent.id,
@@ -50,6 +74,7 @@ export async function makePublishedAgent(
       priceCredits: 0,
       limits: { maxConcurrency: 5, timeoutSeconds: 60 },
       dataPolicy: 'task-input-only',
+      credentialRef: credential?.id ?? null,
       endpoint: {
         create: {
           agentId: agent.id,

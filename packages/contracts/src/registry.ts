@@ -602,15 +602,6 @@ export const AGENT_DRAFT_DEFAULTS = {
   outputSchema: DEFAULT_OUTPUT_SCHEMA,
 } as const satisfies AgentDraftInput;
 
-/** 影响归属验证的字段：变化后提交审核需要重新验证（REQ-004）。 */
-export const REVERIFY_FIELDS = [
-  'protocolVersion',
-  'executeUrl',
-  'healthUrl',
-  'statusUrlTemplate',
-  'cancelUrlTemplate',
-] as const satisfies readonly (keyof AgentDraft)[];
-
 // ───────────── 接口 DTO ─────────────
 
 export const createAgentSchema = z.object({ draft: z.record(z.string(), z.unknown()) });
@@ -645,7 +636,7 @@ export const agentDisableSchema = z.object({
 export const PUBLISH_BLOCKERS = [
   'DRAFT_INCOMPLETE',
   'OWNERSHIP_NOT_VERIFIED',
-  'OWNERSHIP_REVERIFY_REQUIRED',
+  'OWNERSHIP_EXPIRED',
   'CREDENTIAL_MISSING',
   'INTERFACE_TEST_MISSING',
   'INTERFACE_TEST_FAILED',
@@ -657,7 +648,7 @@ export type PublishBlocker = (typeof PUBLISH_BLOCKERS)[number];
 export const PUBLISH_BLOCKER_LABELS: Record<PublishBlocker, string> = {
   DRAFT_INCOMPLETE: '草稿字段不完整或不合法',
   OWNERSHIP_NOT_VERIFIED: '尚未完成域名归属验证',
-  OWNERSHIP_REVERIFY_REQUIRED: '地址或协议已变化，需要重新验证域名归属',
+  OWNERSHIP_EXPIRED: '域名归属验证已超过 180 天，请重新验证',
   CREDENTIAL_MISSING: '尚未配置服务访问凭据',
   INTERFACE_TEST_MISSING: '尚未进行接口测试',
   INTERFACE_TEST_FAILED: '最近一次接口测试未通过',
@@ -682,6 +673,8 @@ export const EXECUTABLE_REASONS = [
   'PRIVATE',
   'OFFLINE',
   'DEVELOPER_INACTIVE',
+  /** 08：版本引用的服务凭据缺失或已撤销。 */
+  'CREDENTIAL_REVOKED',
 ] as const;
 export type ExecutableReason = (typeof EXECUTABLE_REASONS)[number];
 

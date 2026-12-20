@@ -12,7 +12,6 @@ import {
   PUBLISH_BLOCKER_LABELS,
   type PublishBlocker,
   type PublishCheckItem,
-  REVERIFY_FIELDS,
 } from '@agent-studio/contracts';
 import type { Prisma } from '@agent-studio/database';
 import { AuditService } from '../audit/audit.service.js';
@@ -21,6 +20,7 @@ import { assertAccessible } from '../auth/ownership.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { ENV, type Env } from '../config/env.js';
 import { PrismaService } from '../infra/prisma.service.js';
+import { hostnameOf } from '../verification/verification.service.js';
 import { PublishPrerequisites } from './publish.ports.js';
 import { schemaCompileIssues } from './schema-compile.js';
 import {
@@ -55,15 +55,6 @@ function toVisibility(v: unknown): 'PUBLIC' | 'PRIVATE' {
 /** 去掉值为 null 的键（PATCH 中 null 表示清空可选字段）。 */
 function withoutNulls(o: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null));
-}
-
-function hostOf(url: unknown): string | null {
-  if (typeof url !== 'string') return null;
-  try {
-    return new URL(url).host.toLowerCase();
-  } catch {
-    return null;
-  }
 }
 
 /** Agent 注册、草稿、提交审核、版本冻结与状态管理（07 DES-003）。审核界面在 18。 */
@@ -205,6 +196,12 @@ export class RegistryService {
     );
   }
 
+  async developerOf(id: string): Promise<string> {
+    const row = await this.db.agent.findUnique({ where: { id }, select: { developerId: true } });
+    if (!row) throw notFound();
+    return row.developerId;
+  }
+
   /** 详情（本人；审核角色经管理接口访问）。附带当前未满足的提交前置条件。 */
   async detail(
     user: Pick<AuthUser, 'id' | 'roles'>,
@@ -259,9 +256,8 @@ export class RegistryService {
       throw new AppException(ErrorCode.VALIDATION_FAILED, '草稿字段不合法', [
         { path: 'name', message: '名称不能为空' },
       ]);
-    const endpointChanged = REVERIFY_FIELDS.some(
-      (f) => JSON.stringify(before[f]) !== JSON.stringify(draft[f]),
-    );
+    const hostChanged =
+      hostnameOf(before.executeUrl) !== hostnameOf((draft as { executeUrl?: unknown }).executeUrl);
     const unpublished = row.currentVersionId === null;
     await this.db.$transaction(async (tx) => {
       const changed = await tx.agent.updateMany({
@@ -278,7 +274,6 @@ export class RegistryService {
           draft: draft as Prisma.InputJsonValue,
           draftRevision: { increment: 1 },
           draftStatus: 'EDITING',
-          ...(endpointChanged ? { endpointChangedAt: new Date() } : {}),
           // 未发布过的 Agent：被驳回后修改回到草稿
           ...(unpublished ? { status: 'DRAFT' } : {}),
         },
@@ -291,7 +286,7 @@ export class RegistryService {
           action: 'agent.update',
           resourceType: 'agent',
           resourceId: id,
-          metadata: { fields: Object.keys(patch), endpointChanged },
+          metadata: { fields: Object.keys(patch), hostChanged },
         },
         tx,
       );
@@ -353,12 +348,13 @@ export class RegistryService {
     }
     if (fields.length > 0) add('DRAFT_INCOMPLETE', fields);
 
-    const host = hostOf((row.draft as { executeUrl?: unknown }).executeUrl);
-    const verifiedAt = host ? await this.prerequisites.ownershipVerifiedAt(row.id, host) : null;
-    if (!verifiedAt) add('OWNERSHIP_NOT_VERIFIED');
-    else if (verifiedAt < row.endpointChangedAt) add('OWNERSHIP_REVERIFY_REQUIRED');
+    // 按主机判定（08）：开发者对执行地址主机名的验证在有效期内即可，路径与协议变化不要求重新验证
+    const host = hostnameOf((row.draft as { executeUrl?: unknown }).executeUrl);
+    const ownership = host ? await this.prerequisites.ownership(row.id, host) : 'NONE';
+    if (ownership === 'NONE') add('OWNERSHIP_NOT_VERIFIED');
+    else if (ownership === 'EXPIRED') add('OWNERSHIP_EXPIRED');
 
-    if (!(await this.prerequisites.credentialRef(row.id))) add('CREDENTIAL_MISSING');
+    if (!host || !(await this.prerequisites.credentialRef(row.id, host))) add('CREDENTIAL_MISSING');
 
     const test = await this.prerequisites.latestInterfaceTest(row.id);
     if (!test) add('INTERFACE_TEST_MISSING');
@@ -491,8 +487,13 @@ export class RegistryService {
       const parsed = this.schemas.complete.safeParse(row.draft);
       if (!parsed.success || schemaCompileIssues(parsed.data).length > 0)
         throw conflict('草稿不完整，不能发布');
-      // 凭据引用由 08 端口给出（已验证归属于此 Agent），开发者不能在草稿中指定
-      const credentialRef = await this.prerequisites.credentialRef(id);
+      // 提交后到审核之间归属验证可能过期、凭据可能被撤销：发布时再确认一次
+      const host = hostnameOf(parsed.data.executeUrl);
+      if (!host || (await this.prerequisites.ownership(id, host, tx)) !== 'VERIFIED')
+        throw conflict('域名归属验证无效或已过期，不能发布');
+      // 凭据引用由 08 端口给出（已验证归属于此 Agent 且绑定该主机），开发者不能在草稿中指定；
+      // 在发布事务内锁定凭据行，并发撤销会等待发布完成后再销毁，随后版本的可执行判定即失效
+      const credentialRef = await this.prerequisites.credentialRef(id, host, tx);
       if (!credentialRef) throw conflict('服务访问凭据未配置或已失效，不能发布');
       const unknown = await this.unknownCapabilities(parsed.data.capabilityIds, tx);
       if (unknown.length > 0) throw conflict(`能力不存在或已停用：${unknown.join('、')}`);

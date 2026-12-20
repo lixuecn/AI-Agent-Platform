@@ -3,7 +3,7 @@ import type request from 'supertest';
 import { vi } from 'vitest';
 import { AGENT_DRAFT_DEFAULTS, type Role } from '@agent-studio/contracts';
 import { registry } from '@agent-studio/database';
-import { PublishPrerequisites } from '../src/registry/publish.ports.js';
+import { type OwnershipState, PublishPrerequisites } from '../src/registry/publish.ports.js';
 import { type Client, loginUser, prismaOf, registerUser } from './helpers.js';
 
 export const COMPLETE_DRAFT = {
@@ -48,7 +48,8 @@ export async function withRoles(app: INestApplication, email: string, roles: Rol
 }
 
 export interface PortState {
-  verifiedAt: Date | null;
+  /** 归属验证状态；函数形式按主机名返回。默认 VERIFIED。 */
+  ownership: OwnershipState | ((host: string) => OwnershipState);
   credential: boolean;
   test: { passed: boolean; at: Date; draftRevision: number } | null;
 }
@@ -65,13 +66,42 @@ export function stubPrerequisites(
 ) {
   const ports = app.get(PublishPrerequisites);
   const full = { credential: true, test: 'current' as const, ...state };
-  // 未指定验证时间时，视为“刚刚完成验证”（每次查询返回当前时间）
-  vi.spyOn(ports, 'ownershipVerifiedAt').mockImplementation(async () =>
-    'verifiedAt' in state ? (state.verifiedAt ?? null) : new Date(),
-  );
-  vi.spyOn(ports, 'credentialRef').mockImplementation(async (agentId) =>
-    full.credential ? `cred_${agentId}` : null,
-  );
+  vi.spyOn(ports, 'ownership').mockImplementation(async (_agentId, host) => {
+    const o = state.ownership ?? 'VERIFIED';
+    return typeof o === 'function' ? o(host) : o;
+  });
+  // 返回真实存在的有效凭据行，并保证该主机有一条占位版本（不会被解密），使发布后的版本通过可执行判定
+  vi.spyOn(ports, 'credentialRef').mockImplementation(async (agentId, host) => {
+    if (!full.credential) return null;
+    const prisma = prismaOf(app);
+    const agent = await prisma.agent.findUniqueOrThrow({ where: { id: agentId } });
+    const c = await prisma.agentCredential.upsert({
+      where: { agentId },
+      create: { agentId, developerId: agent.developerId, maskedTail: 'test' },
+      update: {},
+    });
+    if (c.status !== 'ACTIVE') return null;
+    const live = await prisma.agentCredentialVersion.findFirst({
+      where: { credentialId: c.id, host, destroyedAt: null },
+    });
+    if (!live) {
+      const count = await prisma.agentCredentialVersion.count({ where: { credentialId: c.id } });
+      await prisma.agentCredentialVersion.create({
+        data: {
+          credentialId: c.id,
+          version: count + 1,
+          host,
+          ciphertext: new Uint8Array([1]),
+          iv: new Uint8Array(12),
+          authTag: new Uint8Array(16),
+          wrappedKey: new Uint8Array(60),
+          keyVersion: 1,
+          maskedTail: 'test',
+        },
+      });
+    }
+    return c.id;
+  });
   vi.spyOn(ports, 'latestInterfaceTest').mockImplementation(async (agentId) => {
     if (full.test !== 'current') return full.test;
     const a = await prismaOf(app).agent.findUniqueOrThrow({ where: { id: agentId } });

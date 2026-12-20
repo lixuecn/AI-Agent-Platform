@@ -1,31 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 import { CSRF_COOKIE, CSRF_HEADER } from '@agent-studio/contracts';
-import { createPrismaClient, registry } from '@agent-studio/database';
-import { rootEnv } from '../../../vitest.env.mjs';
-import { registerViaApi } from './helpers';
-
-/** 通过接口注册后直接写库成为已获批开发者，并补齐能力字典。 */
-async function becomeDeveloper(page: Page, prefix: string): Promise<void> {
-  const email = await registerViaApi(page, prefix);
-  const me = await (await page.request.get('/api/v1/users/me')).json();
-  const prisma = createPrismaClient(rootEnv().DATABASE_URL_TEST!);
-  try {
-    await registry.seedCapabilities(prisma);
-    await prisma.developerProfile.create({
-      data: {
-        userId: me.id,
-        displayName: email,
-        displayNameKey: email,
-        contactEmail: email,
-        serviceIntro: 'E2E 开发者服务说明',
-        status: 'APPROVED',
-      },
-    });
-    await prisma.user.update({ where: { id: me.id }, data: { roles: ['USER', 'DEVELOPER'] } });
-  } finally {
-    await prisma.$disconnect();
-  }
-}
+import { becomeDeveloper, registerViaApi } from './helpers';
 
 async function pick(page: Page, label: string, option: string) {
   await page.getByLabel(label).click();

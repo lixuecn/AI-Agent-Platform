@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { credentials } from '@agent-studio/database';
 import { imageProviderEnvSchema } from '@agent-studio/tools';
 
 /** 启动时校验的环境变量（01 REQ-002.06）。 */
@@ -36,6 +37,10 @@ export const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  // 08：服务凭据信封加密的主密钥（32 字节 base64）。生产必填；开发未配置时凭据接口返回 503
+  CREDENTIALS_MASTER_KEY: z.string().min(1).optional(),
+  // 08：非生产环境的归属验证桩（JSON 文件：{"dns": {记录名: [值]}, "http": {地址: 内容}}），供 E2E 与本地联调使用
+  VERIFICATION_STUB_FILE: z.string().min(1).optional(),
 });
 
 /** 跨字段约束：生产环境禁止 log 邮件（会把重置链接写进日志），smtp 必须配置 SMTP_URL。 */
@@ -51,6 +56,31 @@ const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
       code: 'custom',
       path: ['AGENT_ALLOW_INSECURE_ENDPOINTS'],
       message: 'must not be enabled in production',
+    });
+  }
+  if (env.NODE_ENV === 'production' && !env.CREDENTIALS_MASTER_KEY) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['CREDENTIALS_MASTER_KEY'],
+      message: 'required in production',
+    });
+  }
+  if (env.CREDENTIALS_MASTER_KEY) {
+    try {
+      credentials.parseMasterKey(env.CREDENTIALS_MASTER_KEY);
+    } catch {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CREDENTIALS_MASTER_KEY'],
+        message: 'must be base64 of 32 bytes',
+      });
+    }
+  }
+  if (env.NODE_ENV === 'production' && env.VERIFICATION_STUB_FILE) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['VERIFICATION_STUB_FILE'],
+      message: 'must not be set in production',
     });
   }
   if (env.MAIL_TRANSPORT === 'smtp' && !env.SMTP_URL) {

@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { CredentialsModule } from '../credentials/credentials.module.js';
+import { VerificationModule } from '../verification/verification.module.js';
+import { PlatformPublishPrerequisites } from './platform-prerequisites.js';
 import { PublishPrerequisites } from './publish.ports.js';
 import {
   AgentReviewController,
@@ -8,8 +11,12 @@ import {
 import { RegistryService } from './registry.service.js';
 
 @Module({
+  imports: [VerificationModule, CredentialsModule],
   controllers: [CapabilitiesController, DeveloperAgentsController, AgentReviewController],
-  providers: [RegistryService, PublishPrerequisites],
+  providers: [
+    RegistryService,
+    { provide: PublishPrerequisites, useClass: PlatformPublishPrerequisites },
+  ],
   exports: [RegistryService, PublishPrerequisites],
 })
 export class RegistryModule {}

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { TransactionClient } from '@agent-studio/database';
 
 export interface InterfaceTestResult {
   passed: boolean;
@@ -7,23 +8,33 @@ export interface InterfaceTestResult {
   draftRevision: number;
 }
 
+/** 归属验证状态：VERIFIED 为 180 天有效期内；EXPIRED 为验证过但已超期；NONE 为未验证。 */
+export type OwnershipState = 'VERIFIED' | 'EXPIRED' | 'NONE';
+
 /**
- * 提交审核的外部前置条件（07 DES-003）。归属验证与凭据由 08 提供，接口测试由 09 提供；
- * 在它们接入前，默认实现一律返回“未满足”，因此生产环境无法跳过这些检查。
- * 08/09 完成后替换为读取各自数据的实现。
+ * 提交审核与发布的外部前置条件（07 DES-003）。默认实现一律返回“未满足”，生产无法跳过检查；
+ * 实际使用的是 platform-prerequisites.ts（08 归属验证与凭据）。接口测试由 09 接入。
  */
 @Injectable()
 export class PublishPrerequisites {
-  /** 08：主机的归属验证通过时间；未验证返回 null。 */
-  async ownershipVerifiedAt(_agentId: string, _host: string): Promise<Date | null> {
-    return null;
+  /** 08：服务所属开发者对该主机名的归属验证状态（按主机判定）。传入 tx 时在调用方事务内读取。 */
+  async ownership(
+    _agentId: string,
+    _host: string,
+    _tx?: TransactionClient,
+  ): Promise<OwnershipState> {
+    return 'NONE';
   }
 
   /**
-   * 08：此 Agent 已配置且有效的服务访问凭据引用（平台侧保管，开发者不能指定）；未配置返回 null。
-   * 发布时冻结进版本。
+   * 08：此 Agent 在该主机上可用的服务凭据引用（平台保管，开发者不能指定）；未配置、已撤销或该主机无凭据返回 null。
+   * 传入 tx 时锁定凭据行，与撤销串行；发布时冻结进版本。
    */
-  async credentialRef(_agentId: string): Promise<string | null> {
+  async credentialRef(
+    _agentId: string,
+    _host: string,
+    _tx?: TransactionClient,
+  ): Promise<string | null> {
     return null;
   }
 

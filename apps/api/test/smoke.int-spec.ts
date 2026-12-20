@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { type ChildProcess, spawn } from 'node:child_process';
 import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
@@ -74,6 +75,8 @@ describe('smoke queue (API → Redis → Worker)', () => {
       NODE_ENV: 'production',
       MAIL_TRANSPORT: 'smtp',
       SMTP_URL: 'smtp://user:pass@mail.invalid:587',
+      // 08：生产必须配置凭据主密钥
+      CREDENTIALS_MASTER_KEY: randomBytes(32).toString('base64'),
     });
     try {
       const res = await request(prodApp.getHttpServer())

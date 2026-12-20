@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadEnv } from '../src/config/env.js';
 
@@ -35,8 +36,34 @@ describe('loadEnv', () => {
         NODE_ENV: 'production',
         MAIL_TRANSPORT: 'smtp',
         SMTP_URL: 'smtp://u:p@mail.example.com:587',
+        CREDENTIALS_MASTER_KEY: randomBytes(32).toString('base64'),
       }),
     ).not.toThrow();
+  });
+
+  it('08: production requires a valid CREDENTIALS_MASTER_KEY and forbids the verification stub', () => {
+    const prod = {
+      ...valid,
+      NODE_ENV: 'production',
+      MAIL_TRANSPORT: 'smtp',
+      SMTP_URL: 'smtp://u:p@mail.example.com:587',
+    };
+    expect(() => loadEnv(prod)).toThrow(/CREDENTIALS_MASTER_KEY/);
+    const key = randomBytes(32).toString('base64');
+    expect(() => loadEnv({ ...prod, CREDENTIALS_MASTER_KEY: key })).not.toThrow();
+    expect(() =>
+      loadEnv({ ...prod, CREDENTIALS_MASTER_KEY: key, VERIFICATION_STUB_FILE: '/tmp/stub.json' }),
+    ).toThrow(/VERIFICATION_STUB_FILE/);
+    // 开发环境可以不配置主密钥；配置了就必须是 32 字节 base64，错误信息不回显密钥
+    expect(loadEnv(valid).CREDENTIALS_MASTER_KEY).toBeUndefined();
+    const bad = randomBytes(16).toString('base64');
+    try {
+      loadEnv({ ...valid, CREDENTIALS_MASTER_KEY: bad });
+      expect.unreachable();
+    } catch (err) {
+      expect((err as ConfigError).variables).toEqual(['CREDENTIALS_MASTER_KEY']);
+      expect((err as Error).message).not.toContain(bad);
+    }
   });
 
   it('requires SMTP_URL when MAIL_TRANSPORT=smtp', () => {

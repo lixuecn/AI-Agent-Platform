@@ -61,8 +61,12 @@ describe('07 REQ-003 提交审核前置条件', () => {
     const url = `/api/v1/developer/agents/${body.id}/publish`;
     stubPrerequisites(app);
     const res = await dev.post(url).send({ draftRevision: 1 });
-    // 没有执行地址时无法确定要验证的主机，同时报告未验证归属
-    expect(codes(res.body)).toEqual(['DRAFT_INCOMPLETE', 'OWNERSHIP_NOT_VERIFIED']);
+    // 没有执行地址时无法确定主机：归属验证与凭据（按主机绑定）都视为未满足
+    expect(codes(res.body)).toEqual([
+      'DRAFT_INCOMPLETE',
+      'OWNERSHIP_NOT_VERIFIED',
+      'CREDENTIAL_MISSING',
+    ]);
     expect(res.body.details.map((d: { path: string }) => d.path)).toContain('draft.description');
 
     const full = (await createDraft(dev)).body;
@@ -313,7 +317,10 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     expect((await reviewer.post(url).send({ draftRevision: 1, reviewRound: 1 })).status).toBe(409);
     expect((await reviewer.post(url).send({ draftRevision: 1, reviewRound: 1 })).status).toBe(200);
     const v = await prismaOf(app).agentVersion.findFirstOrThrow({ where: { agentId: agent.id } });
-    expect(v.credentialRef).toBe(`cred_${agent.id}`);
+    const credential = await prismaOf(app).agentCredential.findUniqueOrThrow({
+      where: { agentId: agent.id },
+    });
+    expect(v.credentialRef).toBe(credential.id);
     expect(v.snapshot).not.toHaveProperty('credentialRef');
   });
 
@@ -370,7 +377,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     expect(detail.draft.description).toBe(COMPLETE_DRAFT.description);
   });
 
-  it('已发布后修改进入新版本草稿：版本 1 不变；地址变化要求重新验证；发布版本 2 后版本 1 为 SUPERSEDED', async () => {
+  it('已发布后修改进入新版本草稿：版本 1 不变；换主机需新主机已验证、验证超期需重验，同主机改路径不需重验；发布版本 2 后版本 1 为 SUPERSEDED', async () => {
     const dev = await developer(app, 'v2@example.com');
     const agent = await submitted(dev);
     const reviewer = await withRoles(app, 'rv3@example.com', ['USER', 'REVIEWER']);
@@ -382,16 +389,45 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
       where: { agentId: agent.id, version: 1 },
     });
 
-    // 归属验证发生在首次发布前
-    const verifiedAt = new Date();
-    vi.restoreAllMocks();
-    stubPrerequisites(app, { verifiedAt });
-    await new Promise((r) => setTimeout(r, 20));
     const url = `/api/v1/developer/agents/${agent.id}`;
-    const edited = await dev.patch(url).send({
+    // 换到另一个主机：该开发者未验证过新主机 → 不能提交；验证过但已超期 → 提示重新验证
+    vi.restoreAllMocks();
+    stubPrerequisites(app, {
+      ownership: (host) => (host === 'agent.example.com' ? 'VERIFIED' : 'NONE'),
+    });
+    const moved = await dev.patch(url).send({
       draftRevision: 1,
       draft: {
+        executeUrl: 'https://other.example.com/agents/image/tasks',
+        healthUrl: 'https://other.example.com/health',
+        statusUrlTemplate: 'https://other.example.com/agents/image/tasks/{externalTaskId}',
+      },
+    });
+    expect(moved.body).toMatchObject({
+      status: 'PUBLISHED',
+      draftStatus: 'EDITING',
+      currentVersion: 1,
+    });
+    expect(codes((await dev.post(`${url}/publish`).send({ draftRevision: 2 })).body)).toEqual([
+      'OWNERSHIP_NOT_VERIFIED',
+    ]);
+    vi.restoreAllMocks();
+    stubPrerequisites(app, { ownership: 'EXPIRED' });
+    expect(codes((await dev.post(`${url}/publish`).send({ draftRevision: 2 })).body)).toEqual([
+      'OWNERSHIP_EXPIRED',
+    ]);
+
+    // 回到已验证的主机，只改路径与协议无关字段：按主机判定，不要求重新验证（2026-12-20 决定）
+    vi.restoreAllMocks();
+    stubPrerequisites(app, {
+      ownership: (host) => (host === 'agent.example.com' ? 'VERIFIED' : 'NONE'),
+    });
+    const edited = await dev.patch(url).send({
+      draftRevision: 2,
+      draft: {
         executeUrl: 'https://agent.example.com/v2/agents/image/tasks',
+        healthUrl: COMPLETE_DRAFT.healthUrl,
+        statusUrlTemplate: COMPLETE_DRAFT.statusUrlTemplate,
         description: '第二版',
       },
     });
@@ -403,21 +439,13 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     // 当前版本仍可执行且内容未变
     const exec = await registry.resolveExecutableVersion(prisma, agent.id);
     expect(exec.ok && exec.value.version.endpoint?.executeUrl).toBe(COMPLETE_DRAFT.executeUrl);
-
-    const blocked = await dev.post(`${url}/publish`).send({ draftRevision: 2 });
-    expect(blocked.status).toBe(422);
-    expect(codes(blocked.body)).toEqual(['OWNERSHIP_REVERIFY_REQUIRED']);
-
-    // 重新验证后可以提交，审核通过成为版本 2
-    vi.restoreAllMocks();
-    stubPrerequisites(app, { verifiedAt: new Date() });
-    expect((await dev.post(`${url}/publish`).send({ draftRevision: 2 })).body).toMatchObject({
+    expect((await dev.post(`${url}/publish`).send({ draftRevision: 3 })).body).toMatchObject({
       status: 'PUBLISHED',
       draftStatus: 'IN_REVIEW',
     });
     await reviewer
       .post(`/api/v1/admin/agents/${agent.id}/approve`)
-      .send({ draftRevision: 2, reviewRound: 2 });
+      .send({ draftRevision: 3, reviewRound: 2 });
     const versions = await prisma.agentVersion.findMany({
       where: { agentId: agent.id },
       orderBy: { version: 'asc' },
@@ -435,9 +463,8 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     // 锁定版本 1 的历史调用仍可解析到版本 1
     const locked = await registry.resolveExecutableVersion(prisma, agent.id, { version: 1 });
     expect(locked.ok && locked.value.version.version).toBe(1);
-    // 只改描述（不改地址）不要求重新验证：沿用上一次（第二版地址之后）的验证时间
-    await dev.patch(url).send({ draftRevision: 2, draft: { description: '第三版描述' } });
-    expect((await dev.post(`${url}/publish`).send({ draftRevision: 3 })).status).toBe(200);
+    await dev.patch(url).send({ draftRevision: 3, draft: { description: '第三版描述' } });
+    expect((await dev.post(`${url}/publish`).send({ draftRevision: 4 })).status).toBe(200);
   });
 });
 

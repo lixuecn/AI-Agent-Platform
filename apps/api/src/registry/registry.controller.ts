@@ -16,6 +16,7 @@ import {
 import type { AuthUser } from '../auth/auth.types.js';
 import { CurrentUser, Roles } from '../auth/decorators.js';
 import { ZodBody, ZodQuery } from '../common/zod-validation.pipe.js';
+import { hostnameOf, VerificationService } from '../verification/verification.service.js';
 import { RegistryService } from './registry.service.js';
 
 const uuid = new ParseUUIDPipe();
@@ -92,16 +93,29 @@ export class DeveloperAgentsController {
 @Controller('admin/agents')
 @Roles('REVIEWER', 'ADMIN')
 export class AgentReviewController {
-  constructor(private readonly registry: RegistryService) {}
+  constructor(
+    private readonly registry: RegistryService,
+    private readonly verification: VerificationService,
+  ) {}
 
   @Get('review-queue')
   queue(@ZodQuery(reviewQueueQuerySchema) q: ReviewQueueQuery) {
     return this.registry.reviewQueue(q.cursor, q.limit);
   }
 
+  /** 审核详情：附带同一主机在有效期内被其他开发者验证的人数（多方声明提示，08 REQ-001）。 */
   @Get(':id')
-  detail(@CurrentUser() user: AuthUser, @Param('id', uuid) id: string): Promise<AgentDetailView> {
-    return this.registry.detail(user, id, true);
+  async detail(
+    @CurrentUser() user: AuthUser,
+    @Param('id', uuid) id: string,
+  ): Promise<AgentDetailView & { otherOwnershipClaims: number }> {
+    const detail = await this.registry.detail(user, id, true);
+    const host = hostnameOf(detail.draft.executeUrl);
+    const developerId = await this.registry.developerOf(id);
+    return {
+      ...detail,
+      otherOwnershipClaims: host ? await this.verification.otherClaims(host, developerId) : 0,
+    };
   }
 
   @Post(':id/approve')
