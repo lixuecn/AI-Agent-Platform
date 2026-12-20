@@ -14,7 +14,9 @@
     "test:e2e": "turbo run build --filter=@agent-studio/api --filter=@agent-studio/web && pnpm --filter @agent-studio/web test:e2e",
     "db:migrate": "pnpm --filter @agent-studio/database db:migrate",
     "db:deploy": "pnpm --filter @agent-studio/database db:deploy",
-    "db:seed": "pnpm --filter @agent-studio/database db:seed",
+    "db:seed": "node scripts/db-seed.mjs",
+    "provider:contract": "pnpm --filter @agent-studio/contracts provider:contract",
+    "test:provider": "npm --prefix agent-provider-service test",
     "format": "prettier --write ."
   },
   "devDependencies": {

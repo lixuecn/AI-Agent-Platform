@@ -14,9 +14,9 @@ const FEATURES = [
   {
     icon: <RobotOutlined />,
     tint: 'tint-mint',
-    title: '发布你的 Agent',
-    desc: '配置提示词、模型与工具，把专业能力封装成可复用的 Agent，在市场中被更多人使用。',
-    link: { to: '/my/agents', label: '去创建' },
+    title: '接入你的 Agent 服务',
+    desc: '按标准协议部署自己的 Agent API，注册到平台后被市场匹配和调用，按使用获得积分奖励。',
+    link: { to: '/docs/agent-protocol', label: '查看接入文档' },
   },
   {
     icon: <SendOutlined />,

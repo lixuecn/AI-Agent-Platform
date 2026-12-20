@@ -69,7 +69,7 @@ export class AuthService implements OnApplicationShutdown {
       // 03 REQ-001：注册与开户（含赠送）同一事务，开户失败则注册整体回滚
       const user = await this.prisma.client.$transaction(async (tx) => {
         const created = await tx.user.create({
-          data: { email: input.email, passwordHash, nickname, roles: ['USER', 'DEVELOPER'] },
+          data: { email: input.email, passwordHash, nickname, roles: ['USER'] },
         });
         await credits.openAccount(tx, created.id, this.env.CREDITS_SIGNUP_GRANT);
         return created;

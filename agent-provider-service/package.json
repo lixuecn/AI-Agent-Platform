@@ -1,0 +1,15 @@
+{
+  "name": "agent-provider-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Marketplace HTTP v1 示例服务：文案（同步）、图片（异步）、代码（同步）三种能力，可独立部署",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 --test-timeout=30000 \"test/**/*.test.mjs\""
+  },
+  "dependencies": {}
+}

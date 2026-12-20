@@ -29,12 +29,14 @@ export async function createAdmin(
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
     if (!input.promoteExisting) throw new AdminExistsError();
-    const roles = existing.roles.includes('ADMIN')
-      ? existing.roles
-      : [...existing.roles, 'ADMIN' as const];
     const passwordHash = await hash(password);
     await prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: existing.id }, data: { roles, passwordHash } });
+      await tx.user.update({ where: { id: existing.id }, data: { passwordHash } });
+      // 在数据库当前角色上原子追加 ADMIN：不写回事务前读到的角色数组，
+      // 以免覆盖期间并发发生的开发者审核通过或撤销（06）
+      await tx.$executeRaw`
+        UPDATE users SET roles = array_append(roles, 'ADMIN'::"Role"), updated_at = now()
+        WHERE id = ${existing.id}::uuid AND NOT ('ADMIN'::"Role" = ANY(roles))`;
       await credits.openAccount(tx, existing.id, 0);
       const revoked = await tx.session.deleteMany({ where: { userId: existing.id } });
       // 提权前签发的重置链接一并作废，否则持有旧链接的人可重置管理员密码
@@ -62,7 +64,7 @@ export async function createAdmin(
         email,
         passwordHash,
         nickname: input.nickname?.trim().slice(0, 32) || '管理员',
-        roles: ['USER', 'DEVELOPER', 'ADMIN'],
+        roles: ['USER', 'ADMIN'],
       },
     });
     await credits.openAccount(tx, created.id, 0);

@@ -1,6 +1,6 @@
 # 02 用户认证与个人中心 — 需求
 
-来源：[PRD](../../docs/AI-Agent-Platform-PRD.md) §1.3（邮箱登录）、§2（角色与权限）、FR-01、§6（/login、/register、/account/profile）、§9（/auth/*、/users/me）、§10（安全需求-身份认证）、AT-01、AT-16。
+来源：[PRD](../../docs/AI-Agent-Marketplace-PRD.md) FR-01（邮箱注册、登录、登出、找回密码、个人资料、停用账号、RBAC + 资源级 ACL）、§2（用户角色）、§11.1（/auth/*、/users/me）、§12.1（身份认证）。
 
 ## 目标
 
@@ -14,18 +14,18 @@
 
 - 邮箱注册、登录、退出、找回/重置密码、修改密码。
 - 会话（可撤销）、CSRF 防护、登录限流。
-- 角色（USER、DEVELOPER、ADMIN）与路由/接口守卫、对象归属校验工具。
+- 角色（USER、DEVELOPER、ADMIN，多角色数组）与路由/接口守卫、对象归属校验工具；REVIEWER、OPERATOR 与开发者申请由 [06](../06-developer-center/requirements.md) 增加。
 - 个人资料（昵称、头像）查看与修改；个人中心展示角色。
 - 账户停用的执行逻辑（停用后不能登录、已有会话失效）。
 - 审计日志模块（供本目录及后续目录记录关键操作）。
 
 ## 非目标
 
-- 第三方登录（P1，见 [20-social-login](../20-social-login/requirements.md)）。
-- 管理员操作停用账号的后台界面与接口（见 [13-admin-console](../13-admin-console/requirements.md)，本目录只提供服务方法）。
+- 第三方登录（P1，见 [27-social-login-favorites](../27-social-login-favorites/requirements.md)）。
+- 管理员操作停用账号的后台界面与接口（见 [18-admin-console](../18-admin-console/requirements.md)，本目录只提供服务方法）。
 - 可用积分展示（由 [03-credits](../03-credits/requirements.md) 接入个人中心）。
-- “我的 Agent / 任务 / 使用记录”列表本身（分别由 06、07、03 提供，本目录只放入口）。
-- 团队/组织账户（PRD §13 默认个人 SaaS）。
+- “我的任务 / 积分流水 / 开发者中心”页面本身（分别由 [13](../13-job-dispatch/requirements.md)、[03](../03-credits/requirements.md)、[06](../06-developer-center/requirements.md) 提供，本目录只放入口）。
+- 团队/组织账户（PRD §15 默认个人 SaaS）。
 
 ## 需求
 
@@ -34,7 +34,7 @@
 - REQ-001.01 邮箱注册
   - 业务规则：邮箱格式合法、统一转小写后唯一；密码 8–128 位且同时包含字母和数字；昵称 1–32 字符，缺省取邮箱 @ 前部分。
   - 触发条件：游客提交 `POST /api/v1/auth/register`。
-  - 预期结果：创建用户（角色 USER + DEVELOPER，状态 ACTIVE），密码以 argon2id 哈希存储，自动登录（下发会话 Cookie），返回 201 与用户摘要。
+  - 预期结果：创建用户（角色仅 USER，状态 ACTIVE；开发者身份需申请审核获得，见 [06](../06-developer-center/requirements.md) REQ-002；管理员 CLI 创建的账号为 USER + ADMIN），密码以 argon2id 哈希存储，自动登录（下发会话 Cookie），返回 201 与用户摘要。
   - 异常边界：邮箱已存在返回 409 `EMAIL_TAKEN`；格式/强度不合格返回 400 `VALIDATION_FAILED`；同一 IP 每小时注册超过 10 次返回 429。
   - 验收条件：集成测试注册后数据库 `password_hash` 不等于明文且以 `$argon2id$` 开头；重复邮箱（大小写不同）返回 409。
 
@@ -61,7 +61,7 @@
 - REQ-004.01 当前账户：`GET /api/v1/users/me` 返回 id、email、昵称、头像 URL、角色、状态、创建时间（不含密码哈希）。验收：响应字段白名单测试。
 - REQ-004.02 修改资料：`PATCH /api/v1/users/me {nickname}`，规则同注册。验收：修改后再次获取一致。
 - REQ-004.03 头像：`POST /api/v1/users/me/avatar`（multipart），仅接受 PNG/JPEG/WebP，≤ 2 MB，按文件头校验真实类型；未上传时显示默认头像。异常：类型或大小不符返回 400 `INVALID_FILE`。验收：上传伪装成 PNG 的文本文件被拒绝。
-- REQ-004.04 个人设置页 `/account/profile`：展示资料、角色中文名，可修改昵称、头像、密码；提供“我的 Agent”“我的任务”“使用记录”入口。验收：E2E 修改昵称后页头显示新昵称。
+- REQ-004.04 个人设置页 `/account/profile`：展示资料、角色中文名，可修改昵称、头像、密码；提供功能入口（最终入口为“我的任务”“积分流水”“开发者中心”，由 [06](../06-developer-center/requirements.md) REQ-006 调整）。验收：E2E 修改昵称后页头显示新昵称。
 
 ### REQ-005 角色与权限基础
 
@@ -83,7 +83,7 @@
 
 ## 待确认项
 
-1. 新注册用户是否默认具备开发者身份？假设默认赋予 USER + DEVELOPER。
+1. 新注册用户默认角色：已确定按 PRD §2 只授予 USER，开发者身份经申请审核获得（2026-12-19 调整，见 task.md 变更记录）。
 2. 密码强度、会话时长、限流阈值采用本文默认值，需评审。
 3. 邮件服务商未定：假设开发/测试环境把邮件输出到日志（测试中可断言），生产使用 SMTP 配置。
 4. PRD 未要求邮箱验证；假设 MVP 不做注册邮箱验证。

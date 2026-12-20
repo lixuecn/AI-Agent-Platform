@@ -1,0 +1,3 @@
+# 仅本项目生效的 Codex 配置：可写沙箱允许网络，使 Codex 能连接本机 PostgreSQL/Redis 运行集成测试与 E2E。
+[sandbox_workspace_write]
+network_access = true

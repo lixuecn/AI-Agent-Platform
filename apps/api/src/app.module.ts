@@ -13,10 +13,12 @@ import { createLoggerParams } from './common/logger.js';
 import { RequestContextMiddleware } from './common/request-context.js';
 import { ENV, type Env } from './config/env.js';
 import { CreditsModule } from './credits/credits.module.js';
+import { DevelopersModule } from './developers/developers.module.js';
 import { DevModule } from './dev/dev.module.js';
 import { HealthModule } from './health/health.module.js';
 import { InfraModule } from './infra/infra.module.js';
 import { MailModule } from './mail/mail.module.js';
+import { ToolsModule } from './tools/tools.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { UsersModule } from './users/users.module.js';
 
@@ -35,6 +37,8 @@ export class AppModule implements NestModule {
         AuthModule,
         UsersModule,
         CreditsModule,
+        DevelopersModule,
+        ToolsModule,
         HealthModule,
         ...(env.NODE_ENV === 'production' ? [] : [DevModule]),
       ],

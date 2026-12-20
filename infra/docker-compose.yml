@@ -22,6 +22,29 @@ services:
       - '127.0.0.1:6379:6379'
     volumes:
       - redisdata:/data
+  # 05 示例 Agent 服务（可选）：docker compose --profile provider up -d；容器网络内地址 http://provider:3005
+  provider:
+    profiles: ['provider']
+    build: ../agent-provider-service
+    environment:
+      # 未设置时服务拒绝启动（至少 16 个字符）；不用 :? 以免影响不带 profile 的 compose 命令
+      AGENT_SERVICE_TOKEN: ${PROVIDER_AGENT_SERVICE_TOKEN:-}
+      MODEL_MODE: ${PROVIDER_MODEL_MODE:-mock}
+      # live 模式所需的模型配置（服务方自己的账户，费用由服务方承担）；mock 模式留空即可
+      MODEL_PROVIDER: ${PROVIDER_MODEL_PROVIDER:-}
+      MODEL_BASE_URL: ${PROVIDER_MODEL_BASE_URL:-}
+      MODEL_API_KEY: ${PROVIDER_MODEL_API_KEY:-}
+      MODEL_ID: ${PROVIDER_MODEL_ID:-}
+      IMAGE_MODEL_ID: ${PROVIDER_IMAGE_MODEL_ID:-}
+      IMAGE_DOWNLOAD_HOSTS: ${PROVIDER_IMAGE_DOWNLOAD_HOSTS:-}
+      # 产物下载地址前缀：本项目的平台应用在宿主机运行，默认 localhost；
+      # 调用方也在 compose 网络内时设为 http://provider:3005
+      PUBLIC_BASE_URL: ${PROVIDER_PUBLIC_BASE_URL:-http://localhost:3005}
+    ports:
+      - '127.0.0.1:3005:3005'
+    volumes:
+      - providerdata:/app/data
 volumes:
   pgdata:
   redisdata:
+  providerdata:

@@ -403,3 +403,16 @@ button:focus-visible,
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+
+/* 06 接入文档：代码块 */
+.code-block {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-x: auto;
+  white-space: pre;
+}

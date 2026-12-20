@@ -45,6 +45,14 @@ import { UserAvatar } from '../features/auth/UserAvatar';
 import { useCreditAccount } from '../features/credits/api';
 import { formatCredits } from '../features/credits/labels';
 
+const ROLE_COLORS: Record<UserSummary['roles'][number], string> = {
+  USER: 'blue',
+  DEVELOPER: 'purple',
+  REVIEWER: 'cyan',
+  OPERATOR: 'orange',
+  ADMIN: 'magenta',
+};
+
 const passwordFormSchema = z
   .object({
     currentPassword: changePasswordSchema.shape.currentPassword,
@@ -187,11 +195,19 @@ function PasswordForm() {
   );
 }
 
-const SHORTCUTS = [
-  { to: '/my/agents', label: '我的 Agent', icon: <RobotOutlined /> },
-  { to: '/jobs', label: '我的任务', icon: <UnorderedListOutlined /> },
-  { to: '/account/credits', label: '积分与使用记录', icon: <HistoryOutlined /> },
-];
+/** 个人设置入口（06 REQ-006）：开发者显示开发者中心，其他用户显示申请入口。 */
+function shortcutsFor(user: UserSummary) {
+  const isDeveloper = user.roles.includes('DEVELOPER');
+  return [
+    { to: '/jobs', label: '我的任务', icon: <UnorderedListOutlined /> },
+    { to: '/account/credits', label: '积分流水', icon: <HistoryOutlined /> },
+    {
+      to: '/developer',
+      label: isDeveloper ? '开发者中心' : '申请成为开发者',
+      icon: <RobotOutlined />,
+    },
+  ];
+}
 
 /** 个人设置页（02 REQ-004.04；可用积分 03 REQ-007.01）。 */
 export function Profile() {
@@ -220,11 +236,7 @@ export function Profile() {
               </div>
               <Space size={6} wrap style={{ justifyContent: 'center' }}>
                 {user.roles.map((r) => (
-                  <Tag
-                    key={r}
-                    color={r === 'ADMIN' ? 'magenta' : r === 'DEVELOPER' ? 'purple' : 'blue'}
-                    variant="filled"
-                  >
+                  <Tag key={r} color={ROLE_COLORS[r]} variant="filled">
                     {ROLE_LABELS[r]}
                   </Tag>
                 ))}
@@ -239,7 +251,7 @@ export function Profile() {
             </Link>
             <Divider style={{ margin: '24px 0 12px' }} />
             <Flex vertical>
-              {SHORTCUTS.map((s) => (
+              {shortcutsFor(user).map((s) => (
                 <Link key={s.to} to={s.to} className="profile-shortcut">
                   <Space>
                     {s.icon}

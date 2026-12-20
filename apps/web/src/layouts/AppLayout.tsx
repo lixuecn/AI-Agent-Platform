@@ -2,15 +2,15 @@ import { ThunderboltFilled } from '@ant-design/icons';
 import { Layout } from 'antd';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { HealthBadge } from '../components/HealthBadge';
-import { hasRole, useSession } from '../features/auth/session';
+import { useSession } from '../features/auth/session';
 import { UserMenu } from '../features/auth/UserMenu';
 import { CreditsBadge } from '../features/credits/CreditsBadge';
-import { NAV_ITEMS } from '../navigation';
+import { isNavVisible, NAV_ITEMS } from '../navigation';
 
 const { Header, Content, Footer } = Layout;
 
 function activeKey(pathname: string): string | undefined {
-  // 选中最长匹配前缀的导航项（/my/agents 优先于 /agents）
+  // 选中最长匹配前缀的导航项
   return [...NAV_ITEMS]
     .sort((a, b) => b.path.length - a.path.length)
     .find((item) => pathname === item.path || pathname.startsWith(`${item.path}/`))?.path;
@@ -34,7 +34,7 @@ export function AppLayout() {
   const selected = activeKey(pathname);
   const { user } = useSession();
   // 角色入口只对具备角色的用户显示（后端仍会校验）
-  const items = NAV_ITEMS.filter((item) => !item.role || hasRole(user, item.role));
+  const items = NAV_ITEMS.filter((item) => isNavVisible(item, user?.roles));
   return (
     <Layout style={{ minHeight: '100vh', background: 'transparent' }}>
       <Backdrop />

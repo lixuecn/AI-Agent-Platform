@@ -25,6 +25,8 @@ model Meta {
 enum Role {
   USER
   DEVELOPER
+  REVIEWER
+  OPERATOR
   ADMIN
 }
 
@@ -40,16 +42,18 @@ model User {
   passwordHash String     @map("password_hash")
   nickname     String
   avatarKey    String?    @map("avatar_key")
-  roles        Role[]     @default([USER, DEVELOPER])
+  roles        Role[]     @default([USER])
   status       UserStatus @default(ACTIVE)
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  sessions      Session[]
-  resetTokens   PasswordResetToken[]
-  creditAccount CreditAccount?
-  creditHolds   CreditHold[]
-  usageRecords  UsageRecord[]
+  sessions         Session[]
+  resetTokens      PasswordResetToken[]
+  creditAccount    CreditAccount?
+  creditHolds      CreditHold[]
+  usageRecords     UsageRecord[]
+  developerProfile DeveloperProfile?    @relation("DeveloperProfileUser")
+  reviewedProfiles DeveloperProfile[]   @relation("DeveloperProfileReviewer")
 
   @@map("users")
 }
@@ -218,4 +222,66 @@ model UsageRecord {
   @@index([holdId])
   @@index([userId, createdAt])
   @@map("usage_records")
+}
+
+// ───────────── 04 工具注册中心 ─────────────
+
+enum ToolRiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+/// 工具定义（04 DES-001）：由代码内置定义同步而来；enabled 由管理员控制，同步不覆盖。
+model Tool {
+  id             String        @map("id")
+  version        Int
+  name           String
+  description    String
+  inputSchema    Json          @map("input_schema")
+  outputSchema   Json          @map("output_schema")
+  riskLevel      ToolRiskLevel @map("risk_level")
+  timeoutMs      Int           @map("timeout_ms")
+  hasSideEffects Boolean       @map("has_side_effects")
+  enabled        Boolean
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([id, version])
+  @@map("tools")
+}
+
+// ───────────── 06 开发者身份 ─────────────
+
+enum DeveloperStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REVOKED
+}
+
+/// 开发者申请与资料（06 DES-002）：每个用户一条；displayNameKey 由应用统一生成（NFC + toLowerCase），用于不区分大小写的唯一约束。
+/// revision 每次（重新）提交加一，审核必须指明所审的版本，防止旧审核作用到新申请。
+model DeveloperProfile {
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String          @unique @map("user_id") @db.Uuid
+  displayName    String          @map("display_name")
+  displayNameKey String          @unique @map("display_name_key")
+  bio            String          @default("")
+  contactEmail   String          @map("contact_email")
+  serviceIntro   String          @map("service_intro")
+  status         DeveloperStatus @default(PENDING)
+  revision       Int             @default(1)
+  reviewNote     String?         @map("review_note")
+  reviewedById   String?         @map("reviewed_by") @db.Uuid
+  reviewedAt     DateTime?       @map("reviewed_at") @db.Timestamptz(3)
+  submittedAt    DateTime        @default(now()) @map("submitted_at") @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User  @relation("DeveloperProfileUser", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("DeveloperProfileReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([status, submittedAt])
+  @@map("developer_profiles")
 }

@@ -15,8 +15,9 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-/** 需要角色：无权限显示 Forbidden（前端隐藏不能替代后端校验）。 */
-export function RequireRole({ role, children }: { role: Role; children: ReactNode }) {
+/** 需要任一角色：无权限显示 Forbidden（前端隐藏不能替代后端校验）。 */
+export function RequireRole({ roles, children }: { roles: readonly Role[]; children: ReactNode }) {
   const { user } = useSession();
-  return <RequireAuth>{hasRole(user, role) ? children : <Forbidden />}</RequireAuth>;
+  const allowed = roles.some((r) => hasRole(user, r));
+  return <RequireAuth>{allowed ? children : <Forbidden />}</RequireAuth>;
 }

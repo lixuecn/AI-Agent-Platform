@@ -2,14 +2,24 @@ import { z } from 'zod';
 
 /** 02 REQ-001 / REQ-004：前后端共用的账户校验规则。 */
 
-export const ROLES = ['USER', 'DEVELOPER', 'ADMIN'] as const;
+/** 06 REQ-001.01：一个用户可同时持有多个角色。 */
+export const ROLES = ['USER', 'DEVELOPER', 'REVIEWER', 'OPERATOR', 'ADMIN'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const ROLE_LABELS: Record<Role, string> = {
   USER: '普通用户',
   DEVELOPER: 'Agent 开发者',
+  REVIEWER: '审核员',
+  OPERATOR: '运维',
   ADMIN: '管理员',
 };
+
+/** 可进入管理后台的角色（具体操作由后端按角色再判定）。 */
+export const MANAGEMENT_ROLES = [
+  'ADMIN',
+  'REVIEWER',
+  'OPERATOR',
+] as const satisfies readonly Role[];
 
 export const USER_STATUSES = ['ACTIVE', 'DISABLED'] as const;
 export type UserStatus = (typeof USER_STATUSES)[number];

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { imageProviderEnvSchema } from '@agent-studio/tools';
 
 /** 启动时校验的环境变量（01 REQ-002.06）。 */
 export const envSchema = z.object({
@@ -24,10 +25,19 @@ export const envSchema = z.object({
   // 03 积分：注册赠送额（0 表示不赠送）与管理员单次调整上限
   CREDITS_SIGNUP_GRANT: z.coerce.number().int().min(0).max(1_000_000).default(1000),
   CREDITS_ADMIN_ADJUST_MAX: z.coerce.number().int().min(1).max(100_000_000).default(100_000),
+  // 04 图片供应商：mock 生成带水印的占位图；openai-compatible 需配置地址、密钥与模型
+  IMAGE_PROVIDER: z.enum(['mock', 'openai-compatible']).default('mock'),
+  IMAGE_API_BASE_URL: z.string().url().optional(),
+  IMAGE_API_KEY: z.string().min(1).optional(),
+  IMAGE_MODEL: z.string().min(1).optional(),
+  IMAGE_DOWNLOAD_HOSTS: z.string().optional(),
 });
 
 /** 跨字段约束：生产环境禁止 log 邮件（会把重置链接写进日志），smtp 必须配置 SMTP_URL。 */
 const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
+  const image = imageProviderEnvSchema.safeParse(env);
+  if (!image.success)
+    for (const issue of image.error.issues) ctx.addIssue({ ...issue, code: 'custom' });
   if (env.NODE_ENV === 'production' && env.MAIL_TRANSPORT === 'log') {
     ctx.addIssue({ code: 'custom', path: ['MAIL_TRANSPORT'], message: 'production requires smtp' });
   }

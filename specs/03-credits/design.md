@@ -4,8 +4,8 @@
 
 > 项目缺少 `AGENTS.md`；技术背景来自 PRD 与前序目录设计。
 
-- 数据库：PostgreSQL + Prisma；流水用整数最小单位、追加记录、事务、唯一业务键、并发约束（来源：PRD FR-10、§8 约束）。
-- 表：`credit_accounts`、`credit_holds`、`credit_ledger`、`usage_records`（来源：PRD §8）。
+- 数据库：PostgreSQL + Prisma；流水用整数最小单位、追加记录、事务、唯一业务键、并发约束（来源：PRD FR-14、§10 约束）。
+- 表：`credit_accounts`、`credit_holds`、`credit_ledger`、`usage_records`（来源：PRD §10）。
 - 积分是业务事实来源，Redis 不作为积分唯一来源（来源：PRD §7.3）。
 - 代码组织：仓储放 `packages/database`（来源：PRD §7.4 “Prisma schema, repositories”），api 与 worker 共用。
 - 可复用模块：01 的 Prisma 包与错误类型；02 的 `AuditService`、`SessionGuard`、`UsersService.register`（[02 design](../02-auth-account/design.md)）。
@@ -16,7 +16,7 @@
 - [x] DES-001 数据模型与数据库约束（关联 REQ-001、REQ-002、REQ-003、REQ-004、REQ-005）
   - 实现方案：
     - `CreditAccount`：userId（主键，FK users）、available Int、held Int、updatedAt；SQL `CHECK (available >= 0 AND held >= 0)`。
-    - `CreditHold`：id、userId、amount、status（HELD/SETTLED/RELEASED）、jobId?、runId?、businessKey（唯一）、consumed?、releaseReason?、createdAt、finalizedAt?。jobId/runId 暂为普通字段，07 建表后补外键。
+    - `CreditHold`：id、userId、amount、status（HELD/SETTLED/RELEASED）、jobId?、runId?、businessKey（唯一）、consumed?、releaseReason?、createdAt、finalizedAt?。jobId/runId 暂为普通字段，13 建表后补外键。
     - `CreditLedger`：id、userId、businessKey（唯一）、type（GRANT_SIGNUP、ADMIN_ADJUST、HOLD、SETTLE、RELEASE、REVERSAL）、deltaAvailable、deltaHeld、holdId?、jobId?、runId?、reversalOf?、actorId?、reason?、createdAt；迁移中加触发器 `BEFORE UPDATE OR DELETE ... RAISE EXCEPTION`。
     - `PriceVersion`：id、version（唯一递增）、items Json、effectiveFrom、createdAt；触发器禁止 UPDATE。
     - `UsageRecord`：id、holdId?、runId?、nodeRunId?、provider、model?、kind（LLM、IMAGE、TOOL）、inputTokens、outputTokens、units、priceVersion、credits、idempotencyKey（唯一）、createdAt。
@@ -43,7 +43,7 @@
 - [x] DES-004 对账（关联 REQ-006）
   - 实现方案：`reconcile()` 单条 SQL：账户 LEFT JOIN 流水按 user 汇总，对比 available/held；再对比 HELD 冻结金额汇总；返回差异列表。
   - 涉及文件：`packages/database/src/repositories/credits.ts`（追加）。
-  - 接口与数据变化：仓储 API（接口暴露见 13）。
+  - 接口与数据变化：仓储 API（接口暴露见 18）。
   - 验证方式：`reconcile.int-spec.ts`（正常无差异；直接 UPDATE 账户后检出）。
   - 完成证据：`credits.reconcile()`（账户 ∪ 流水 ∪ 冻结 全量比对）；`test/reconcile.int-spec.ts` 3 项通过（正常无差异、篡改余额检出、冻结状态篡改检出）。
 - [x] DES-005 积分 API 与注册接入（关联 REQ-001、REQ-007）

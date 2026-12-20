@@ -7,7 +7,7 @@ import {
 } from '@agent-studio/contracts';
 import type { PriceVersion, PrismaClient, UsageRecord } from '../generated/prisma/client';
 import { CreditsError } from '../errors';
-import type { Db } from './db';
+import { type Db, inTransaction, type TransactionClient } from './db';
 
 /** 定价与用量仓储（03 DES-003）。 */
 
@@ -29,16 +29,36 @@ export function clearPriceCache(): void {
   cache = new WeakMap();
 }
 
-/** 新建价格版本（版本号递增，已有版本不可修改，REQ-004.01）。 */
+/** 价格版本发布的事务级咨询锁键（任意固定值，全库唯一用途）。 */
+const PRICE_VERSION_LOCK = 4_030_101;
+
+/**
+ * 在持有价格版本锁的事务中执行：所有“读取当前价格 → 决定 → 新建版本”的流程必须在锁内完成，
+ * 避免种子补齐与价格发布交错，以旧价格生成更高版本而使计划版本永不生效（04 CR）。
+ * 已在事务内时复用该事务；同一事务重复加锁不会阻塞。
+ */
+export function withPriceVersionLock<T>(
+  db: Db,
+  fn: (tx: TransactionClient) => Promise<T>,
+): Promise<T> {
+  return inTransaction(db, async (tx) => {
+    await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${PRICE_VERSION_LOCK})`);
+    return fn(tx);
+  });
+}
+
+/** 新建价格版本（版本号递增，已有版本不可修改，REQ-004.01）。在价格版本锁内分配版本号。 */
 export async function createPriceVersion(
   db: Db,
   items: PriceTable,
   effectiveFrom: Date = new Date(),
 ): Promise<PriceVersion> {
   const table = priceTableSchema.parse(items);
-  const last = await db.priceVersion.aggregate({ _max: { version: true } });
-  const created = await db.priceVersion.create({
-    data: { version: (last._max.version ?? 0) + 1, items: table, effectiveFrom },
+  const created = await withPriceVersionLock(db, async (tx) => {
+    const last = await tx.priceVersion.aggregate({ _max: { version: true } });
+    return tx.priceVersion.create({
+      data: { version: (last._max.version ?? 0) + 1, items: table, effectiveFrom },
+    });
   });
   clearPriceCache();
   return created;

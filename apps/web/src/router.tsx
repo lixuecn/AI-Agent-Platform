@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
-import { createBrowserRouter, type RouteObject } from 'react-router-dom';
+import { createBrowserRouter, Navigate, type RouteObject } from 'react-router-dom';
 import { RequireAuth, RequireRole } from './features/auth/guards';
 import { AppLayout } from './layouts/AppLayout';
-import { type NavItem, PLACEHOLDER_ROUTES } from './navigation';
+import { LEGACY_REDIRECTS, type NavItem, PLACEHOLDER_ROUTES } from './navigation';
+import { DeveloperCenter } from './pages/developer/DeveloperCenter';
+import { AgentProtocolDocs } from './pages/docs/AgentProtocol';
 import { ForgotPassword } from './pages/auth/ForgotPassword';
 import { Login } from './pages/auth/Login';
 import { Register } from './pages/auth/Register';
@@ -13,8 +15,8 @@ import { Home } from './pages/Home';
 import { NotFound } from './pages/NotFound';
 import { Profile } from './pages/Profile';
 
-function guard(item: Pick<NavItem, 'auth' | 'role'>, element: ReactNode): ReactNode {
-  if (item.role) return <RequireRole role={item.role}>{element}</RequireRole>;
+function guard(item: Pick<NavItem, 'auth' | 'roles'>, element: ReactNode): ReactNode {
+  if (item.roles) return <RequireRole roles={item.roles}>{element}</RequireRole>;
   if (item.auth) return <RequireAuth>{element}</RequireAuth>;
   return element;
 }
@@ -30,6 +32,9 @@ export const routes: RouteObject[] = [
       { path: '/reset-password', element: <ResetPassword /> },
       { path: '/account/profile', element: guard({ auth: true }, <Profile />) },
       { path: '/account/credits', element: guard({ auth: true }, <Credits />) },
+      { path: '/developer', element: guard({ auth: true }, <DeveloperCenter />) },
+      { path: '/docs/agent-protocol', element: <AgentProtocolDocs /> },
+      ...LEGACY_REDIRECTS.map((r) => ({ path: r.path, element: <Navigate to={r.to} replace /> })),
       ...PLACEHOLDER_ROUTES.map((r) => ({
         path: r.path,
         element: guard(r, <ComingSoon title={r.label} />),

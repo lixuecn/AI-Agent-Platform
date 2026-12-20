@@ -4,8 +4,7 @@ import { registerViaApi } from './helpers';
 const NAV = [
   { label: '工作台', path: '/dashboard' },
   { label: 'Agent 市场', path: '/agents' },
-  { label: '我的 Agent', path: '/my/agents' },
-  { label: '任务中心', path: '/jobs' },
+  { label: 'Jobs 大厅', path: '/jobs' },
   { label: '工作流', path: '/workflows' },
 ];
 
@@ -29,6 +28,9 @@ test('登录后导航可到达全部占位页面且标题正确', async ({ page 
   await nav.getByRole('link', { name: '积分账户', exact: true }).click();
   await expect(page).toHaveTitle('积分账户 - Agent Studio');
   await expect(page.getByText('建设中')).toHaveCount(0);
+  // 06 REQ-006：普通用户导航不含开发者中心与管理后台
+  await expect(nav.getByRole('link', { name: '开发者中心' })).toHaveCount(0);
+  await expect(nav.getByRole('link', { name: '管理后台' })).toHaveCount(0);
 });
 
 test('未知路径显示页面不存在', async ({ page }) => {

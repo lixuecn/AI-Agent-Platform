@@ -1,14 +1,14 @@
 # 03 积分账户与用量计量 — 需求
 
-来源：[PRD](../../docs/AI-Agent-Platform-PRD.md) §1.3、§4.4（积分冻结状态机）、FR-10、§8（credit_accounts、credit_holds、credit_ledger、usage_records）、§9（/credits/*）、AT-04、AT-14。
+来源：[PRD](../../docs/AI-Agent-Marketplace-PRD.md) FR-14（积分账户、冻结、流水、对账）、§4.4（冻结状态机）、§10（积分相关表）、§11.1（/credits/*）。
 
 ## 目标
 
-提供不可提现、不可转让的虚拟积分账户，支持冻结、结算、释放、调整和可对账的追加流水，以及基于价格版本的真实用量计量，为任务执行控制成本。
+提供不可提现、不可转让的虚拟积分账户，支持冻结、结算、释放、调整和可对账的追加流水，以及基于价格版本的用量计量。用户侧按固定报价结算与开发者贡献奖励由 [11](../11-pricing-rewards/requirements.md) 在本目录之上扩展；用量计量用于平台内部模型与工具调用（[28](../28-hosted-agents/requirements.md)、[23](../23-planner-dynamic-matching/requirements.md)）。
 
 ## 用户
 
-普通用户（查看账户、流水、用量）；系统（任务创建与执行时冻结、计量、结算）；管理员（调整与对账，界面见 13）。
+普通用户（查看账户、流水、用量）；系统（任务创建与执行时冻结、计量、结算）；管理员（调整与对账，界面见 18）。
 
 ## 范围
 
@@ -21,10 +21,11 @@
 
 ## 非目标
 
-- 真实支付、充值、提现、转账、开发者收益结算（PRD §1.3、FR-10 明确不做）。
-- 管理员调整与对账的界面和接口（见 [13-admin-console](../13-admin-console/requirements.md)）。
-- 价格版本的管理界面（P1，见 [23-admin-operations](../23-admin-operations/requirements.md)）。
-- 何时触发冻结、结算由调用方决定：任务创建见 [07](../07-job-execution/requirements.md)，验收结算见 [10](../10-acceptance-reviews/requirements.md)。
+- 真实支付、充值、提现、转账（PRD §1.3、FR-14 明确不做）。
+- 报价、平台附加费、按报价项部分结算与开发者贡献奖励（见 [11](../11-pricing-rewards/requirements.md)）。
+- 管理员调整与对账的界面和接口（见 [18-admin-console](../18-admin-console/requirements.md)）。
+- 模型/工具价格版本的管理（P2，随 [28](../28-hosted-agents/requirements.md) 交付）。
+- 何时触发冻结、结算由调用方决定：任务创建见 [13](../13-job-dispatch/requirements.md)，验收结算见 [16](../16-acceptance-reviews/requirements.md)。
 
 ## 需求
 
@@ -55,7 +56,7 @@
 
 - REQ-004.01 价格版本：价格版本记录模型（每 1000 输入/输出 Token 的积分）、图片（每次）、工具（每次或固定）单价；同一时间只有一个生效版本；版本创建后不可修改，只能新建。验收：尝试修改已有版本被拒绝。
 - REQ-004.02 用量记录：每次模型调用或计费工具调用写入 `usage_records`（provider、model、input/output tokens、units、price_version、credits），credits 按当前生效价格计算，单条向上取整为整数。验收：给定价格与 Token 数，单元测试断言积分计算结果。
-- REQ-004.03 预算检查：`getConsumed(holdId)` 汇总该 hold 关联 Run 的用量积分；`canSpend(holdId, estimate)` 判断是否超出冻结额。运行时在每次模型/工具调用前检查，超出则停止后续执行（由 [05](../05-agent-runtime/requirements.md) 执行）。验收：消耗 190/200 时，预估 20 的调用被判定不可执行。
+- REQ-004.03 预算检查：`getConsumed(holdId)` 汇总该 hold 关联 Run 的用量积分；`canSpend(holdId, estimate)` 判断是否超出冻结额。运行时在每次模型/工具调用前检查，超出则停止后续执行（由 [28](../28-hosted-agents/requirements.md) 执行）。验收：消耗 190/200 时，预估 20 的调用被判定不可执行。
 - REQ-004.04 防重复计量：同一调用的用量以 `idempotency_key` 唯一，重复写入被忽略。验收：同一 key 写入两次，只有一条记录。
 
 ### REQ-005 流水与调整
@@ -81,6 +82,6 @@
 ## 待确认项
 
 1. 注册赠送额度（默认 1000）与管理员单次调整上限（默认 100000）。
-2. 费用规则：用户取消按实际消耗计费；平台故障默认不计费（PRD FR-10 标注待评审）；失败重做是否重新冻结（假设重新冻结新预算）。
+2. 用户侧费用规则（取消、失败、重做、平台故障）按 PRD FR-14 由 [11](../11-pricing-rewards/requirements.md) 与 [16](../16-acceptance-reviews/requirements.md) 确定；本目录只提供冻结、结算、释放原语。
 3. 积分取整：单条用量向上取整，可能使小额调用至少计 1 积分。
 4. 初始价格表数值未定，种子数据使用示例值。

@@ -1,0 +1,44 @@
+# 29 平台托管扩展：知识库、MCP 与长期记忆（P2） — 任务
+
+前置目录：[28](../28-hosted-agents/task.md)、[08](../08-agent-verification-credentials/task.md)、[09](../09-agent-gateway/task.md)、[14](../14-realtime-artifacts/task.md)、[16](../16-acceptance-reviews/task.md)。
+
+- [ ] TASK-001 数据模型与文档处理
+  - 关联：REQ-001；DES-001
+  - 前置依赖：[28 TASK-001](../28-hosted-agents/task.md)；[14 TASK-001](../14-realtime-artifacts/task.md)
+  - 验证：`kb-ingest.int-spec.ts`。
+- [ ] TASK-002 检索工具与授权
+  - 关联：REQ-002；DES-002
+  - 前置依赖：TASK-001；[28 TASK-005](../28-hosted-agents/task.md)
+  - 验证：`kb-search.int-spec.ts`。
+- [ ] TASK-003 删除与知识库页面
+  - 关联：REQ-003、REQ-004；DES-003
+  - 前置依赖：TASK-001
+  - 验证：`kb-delete.int-spec.ts`、`e2e/knowledge.spec.ts`。
+- [ ] TASK-004 MCP 客户端与服务器注册、连接测试
+  - 关联：REQ-005；DES-004
+  - 前置依赖：[09 TASK-001](../09-agent-gateway/task.md)；[08 TASK-001](../08-agent-verification-credentials/task.md)
+  - 验证：`mcp-client.spec.ts`、`mcp-ssrf.int-spec.ts`。
+- [ ] TASK-005 工具发现、动态注册与版本锁定
+  - 关联：REQ-006；DES-005
+  - 前置依赖：TASK-004；[28 TASK-005](../28-hosted-agents/task.md)
+  - 验证：`mcp-tools.int-spec.ts`。
+- [ ] TASK-006 高风险审批与运行时确认
+  - 关联：REQ-007；DES-006
+  - 前置依赖：TASK-005；[28 TASK-003](../28-hosted-agents/task.md)
+  - 验证：`mcp-high-risk.int-spec.ts`。
+- [ ] TASK-007 页面
+  - 关联：REQ-008；DES-007
+  - 前置依赖：TASK-004–TASK-006
+  - 验证：`e2e/mcp.spec.ts`。
+- [ ] TASK-008 授权、存储与到期清理
+  - 关联：REQ-009、REQ-011；DES-008
+  - 前置依赖：TASK-001
+  - 验证：`memory.int-spec.ts`。
+- [ ] TASK-009 Runtime 读写与验收确认
+  - 关联：REQ-010；DES-009
+  - 前置依赖：TASK-008；[28 TASK-003](../28-hosted-agents/task.md)；[16 TASK-006](../16-acceptance-reviews/task.md)
+  - 验证：`memory-runtime.int-spec.ts`。
+- [ ] TASK-010 页面
+  - 关联：REQ-012；DES-010
+  - 前置依赖：TASK-008、TASK-009
+  - 验证：`e2e/memory.spec.ts`。

@@ -36,7 +36,7 @@ test('未登录访问 /jobs 跳转登录页，登录后回到 /jobs', async ({ p
   await expect(page).toHaveURL(/\/login\?returnTo=%2Fjobs$/);
   await loginViaUi(page, email);
   await expect(page).toHaveURL(/\/jobs$/);
-  await expect(page).toHaveTitle('任务中心 - Agent Studio');
+  await expect(page).toHaveTitle('Jobs 大厅 - Agent Studio');
 });
 
 test('returnTo 为外部地址时登录后回到 /dashboard', async ({ page, context }) => {
@@ -60,7 +60,9 @@ test('个人设置修改昵称后页头显示新昵称', async ({ page }) => {
   await registerViaApi(page, 'nick', '旧昵称');
   await page.goto('/account/profile');
   await expect(page).toHaveTitle('个人设置 - Agent Studio');
-  await expect(page.getByText('Agent 开发者')).toBeVisible();
+  await expect(page.getByText('普通用户')).toBeVisible();
+  // 02 REQ-001：注册用户不自动具备开发者身份
+  await expect(page.getByText('Agent 开发者')).toHaveCount(0);
   const nickname = page.getByLabel('昵称', { exact: true });
   await nickname.fill('新昵称');
   await page.getByRole('button', { name: '保存昵称' }).click();

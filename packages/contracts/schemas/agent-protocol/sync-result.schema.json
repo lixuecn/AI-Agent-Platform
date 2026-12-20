@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "protocolVersion": {
+      "type": "string",
+      "const": "marketplace-http-v1"
+    },
+    "invocationId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "status": {
+      "type": "string",
+      "const": "SUCCEEDED"
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 1000000
+        },
+        "artifacts": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "file",
+                  "text"
+                ]
+              },
+              "mimeType": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https:\\/\\/"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "type",
+              "mimeType",
+              "url"
+            ]
+          }
+        },
+        "simulated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text",
+        "artifacts"
+      ]
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "durationMs": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  "required": [
+    "protocolVersion",
+    "invocationId",
+    "status",
+    "output"
+  ]
+}

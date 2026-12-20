@@ -1,0 +1,46 @@
+# 13 Jobs 任务大厅、报价与外部调用执行 — 任务
+
+前置目录：[12](../12-market-matching/task.md)、[08](../08-agent-verification-credentials/task.md)、[09](../09-agent-gateway/task.md)、[10](../10-service-governance/task.md)、[11](../11-pricing-rewards/task.md)。
+
+- [ ] TASK-001 数据模型
+  - 关联：REQ-001、REQ-002、REQ-004、REQ-011；DES-001
+  - 前置依赖：[07 TASK-001](../07-agent-registry/task.md)；[11 TASK-001](../11-pricing-rewards/task.md)
+  - 验证：`jobs-constraints.int-spec.ts`。
+- [ ] TASK-002 状态机与转移函数
+  - 关联：REQ-004；DES-002
+  - 前置依赖：TASK-001
+  - 验证：`state-machines.spec.ts`、`transition.int-spec.ts`。
+- [ ] TASK-003 事件写入与通知
+  - 关联：REQ-011；DES-008
+  - 前置依赖：TASK-001（可与 TASK-002 并行）
+  - 验证：`run-events.int-spec.ts`。
+- [ ] TASK-004 报价、受理、附件、配额与重新执行
+  - 关联：REQ-001、REQ-002、REQ-003、REQ-012、REQ-013；DES-003
+  - 子任务：
+    - [ ] TASK-004.01 幂等拦截器与记录表
+    - [ ] TASK-004.02 附件上传、清理与签名读取
+    - [ ] TASK-004.03 报价（指定与自动匹配）
+    - [ ] TASK-004.04 确认受理事务与配额
+    - [ ] TASK-004.05 重新执行
+  - 前置依赖：TASK-002、TASK-003；[12 TASK-002](../12-market-matching/task.md)；[11 TASK-002](../11-pricing-rewards/task.md)
+  - 验证：`jobs-quote.int-spec.ts`、`jobs-create.int-spec.ts`、`attachments.int-spec.ts`。
+- [ ] TASK-005 Outbox 派发器与 PRD 队列名
+  - 关联：REQ-005；DES-004
+  - 前置依赖：TASK-001
+  - 验证：`outbox.int-spec.ts`。
+- [ ] TASK-006 dispatch Worker（租约、调用、同步结果、错误与重试）
+  - 关联：REQ-006、REQ-008；DES-005
+  - 前置依赖：TASK-002、TASK-003、TASK-005；[09 TASK-002](../09-agent-gateway/task.md)；[10 TASK-002](../10-service-governance/task.md)
+  - 验证：`dispatch.int-spec.ts`。
+- [ ] TASK-007 status Worker（异步轮询）
+  - 关联：REQ-007；DES-006
+  - 前置依赖：TASK-006
+  - 验证：`status-poll.int-spec.ts`。
+- [ ] TASK-008 取消与恢复核对
+  - 关联：REQ-009、REQ-010；DES-007
+  - 前置依赖：TASK-007
+  - 验证：`cancel.int-spec.ts`、`recovery.int-spec.ts`。
+- [ ] TASK-009 查询接口与页面（我的任务、发布任务与报价确认、任务详情基础版）
+  - 关联：REQ-014；DES-009
+  - 前置依赖：TASK-004、TASK-008（接口契约确定后前端可并行）
+  - 验证：`jobs-query.int-spec.ts`、`e2e/jobs.spec.ts`。

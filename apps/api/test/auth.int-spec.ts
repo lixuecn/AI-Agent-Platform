@@ -30,7 +30,7 @@ describe('REQ-001 注册', () => {
     expect(res.body).toMatchObject({
       email: 'alice@example.com',
       nickname: 'alice',
-      roles: ['USER', 'DEVELOPER'],
+      roles: ['USER'],
       status: 'ACTIVE',
     });
     expect(res.body).not.toHaveProperty('passwordHash');

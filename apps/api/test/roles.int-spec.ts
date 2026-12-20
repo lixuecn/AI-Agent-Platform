@@ -37,11 +37,8 @@ describe('REQ-005.01 角色守卫与管理员创建', () => {
     const admin = await loginUser(app, 'root@example.com');
     const res = await admin.agent.get('/api/v1/dev/admin-only');
     expect(res.status).toBe(200);
-    expect((await admin.agent.get('/api/v1/users/me')).body.roles).toEqual([
-      'USER',
-      'DEVELOPER',
-      'ADMIN',
-    ]);
+    // 02 REQ-001：管理员不自动具备开发者身份（开发者需申请，见 06）
+    expect((await admin.agent.get('/api/v1/users/me')).body.roles).toEqual(['USER', 'ADMIN']);
     expect(await prismaOf(app).auditLog.count({ where: { action: 'user.create_admin' } })).toBe(1);
   });
 
@@ -50,10 +47,7 @@ describe('REQ-005.01 角色守卫与管理员创建', () => {
     await expect(
       createAdmin(prismaOf(app), { email: 'promote@example.com', password: 'AdminPass1' }),
     ).rejects.toBeInstanceOf(AdminExistsError);
-    expect((await squatter.agent.get('/api/v1/users/me')).body.roles).toEqual([
-      'USER',
-      'DEVELOPER',
-    ]);
+    expect((await squatter.agent.get('/api/v1/users/me')).body.roles).toEqual(['USER']);
   });
 
   it('with --promote-existing resets the password and revokes existing sessions', async () => {
@@ -93,6 +87,25 @@ describe('REQ-005.01 角色守卫与管理员创建', () => {
       .post('/api/v1/auth/register')
       .send({ email: 'sneaky@example.com', password: DEFAULT_PASSWORD, roles: ['ADMIN'] });
     expect(res.status).toBe(201);
-    expect(res.body.roles).toEqual(['USER', 'DEVELOPER']);
+    expect(res.body.roles).toEqual(['USER']);
+  });
+});
+
+describe('06 REQ-001.01 多角色', () => {
+  it('同一用户可同时为 DEVELOPER 与 REVIEWER，任一角色满足即放行', async () => {
+    const u = await registerUser(app, 'multi@example.com');
+    await prismaOf(app).user.update({
+      where: { id: u.userId },
+      data: { roles: ['USER', 'DEVELOPER', 'REVIEWER'] },
+    });
+    const c = await loginUser(app, 'multi@example.com');
+    expect((await c.agent.get('/api/v1/users/me')).body.roles).toEqual([
+      'USER',
+      'DEVELOPER',
+      'REVIEWER',
+    ]);
+    // REVIEWER 可进入审核接口，但没有 ADMIN 仍不能访问管理员接口
+    expect((await c.agent.get('/api/v1/admin/developer-applications')).status).toBe(200);
+    expect((await c.agent.get('/api/v1/dev/admin-only')).status).toBe(403);
   });
 });

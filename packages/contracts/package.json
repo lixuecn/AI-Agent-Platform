@@ -19,17 +19,21 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "schemas"
   ],
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "lint": "eslint src",
+    "lint": "eslint src scripts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "contracts:export-schemas": "tsx scripts/export-schemas.ts",
+    "provider:contract": "tsx scripts/provider-contract.ts"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12"
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16"
   },
   "dependencies": {
     "zod": "^4.6.7"

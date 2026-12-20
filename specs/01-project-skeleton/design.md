@@ -4,13 +4,13 @@
 
 > 项目根目录缺少 `AGENTS.md`，且尚无代码；以下技术背景均来自 PRD，标注“本设计约定”的条目是 PRD 未规定、本设计补充的内容，均列入待确认项。
 
-- 语言与架构：全 TypeScript，模块化单体 API + 独立 Worker（来源：docs/AI-Agent-Platform-PRD.md §7.1）。
+- 语言与架构：全 TypeScript，模块化单体 API + 独立 Worker（来源：docs/AI-Agent-Marketplace-PRD.md §7.1）。
 - 前端：React + TypeScript + Vite；UI 使用 Ant Design（PRD §7.1 二选一，已与用户确认）；状态 Zustand + TanStack Query；表单 React Hook Form + Zod（来源：PRD §7.1）。
 - 后端：NestJS；数据库 PostgreSQL + Prisma；队列 Redis + BullMQ；文件 S3 兼容对象存储（来源：PRD §7.1）。
 - 目录结构：`apps/{web,api,worker}`、`packages/{agent-runtime,workflow-engine,tools,contracts,database}`、`infra/docker-compose.yml`（来源：PRD §7.4）。
-- 接口规范：统一前缀 `/api/v1`；错误含 code、message、requestId，不返回堆栈或密钥（来源：PRD §9、§9.1）。
-- 可观测性：requestId/runId/nodeId 串联日志；日志脱敏（来源：PRD §10）。
-- Redis 运维：持久化、noeviction（来源：PRD §10 安全需求-运维）。
+- 接口规范：统一前缀 `/api/v1`；错误含 code、message、requestId，不返回堆栈或密钥（来源：PRD §11、§11.1）。
+- 可观测性：requestId/runId/nodeId 串联日志；日志脱敏（来源：PRD §12）。
+- Redis 运维：持久化、noeviction（来源：PRD §12 安全需求-运维）。
 - 测试命令：`pnpm test`（Vitest 单元 + 集成）、`pnpm test:e2e`（Playwright）（来源：本设计约定，AGENTS.md 缺失；实现见根 `package.json`）。
 - 可复用模块：无，仓库当前只有 `docs/`。
 

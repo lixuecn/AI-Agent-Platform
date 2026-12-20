@@ -34,6 +34,10 @@
   - 验证：`e2e/credits.spec.ts`。
   - 结果：通过（3/3）。
 
+## 后续变更（2026-12-19，04 重开）
+
+- `createPriceVersion` 改为在价格版本咨询锁（`withPriceVersionLock`，`pg_advisory_xact_lock`）内分配版本号；已在事务内时复用该事务。接口签名不变，03 现有测试全部通过。原因与测试见 [04 重开记录](../04-tool-registry/task.md)。
+
 ## 执行记录
 
 - 并行：仓库尚无任何提交，无法创建 worktree，TASK-002 与 TASK-003 由 Claude 顺序开发。
@@ -57,5 +61,5 @@
 ## 偏差与待确认
 
 - 冲正仅支持 GRANT_SIGNUP / ADMIN_ADJUST；冻结相关错误用管理员调整补偿（避免冻结状态与账户脱节）。
-- 管理员调整与对账只提供服务层（`CreditsService.adjust`、`credits.reconcile`），接口与界面见 13。
+- 管理员调整与对账只提供服务层（`CreditsService.adjust`、`credits.reconcile`），接口与界面见 18。
 - requirements.md 待确认项 1–4 仍按假设实现：赠送 1000、上限 100000、平台故障不计费、单条向上取整、示例价格表。

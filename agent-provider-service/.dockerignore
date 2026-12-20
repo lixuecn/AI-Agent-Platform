@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.git
+node_modules
+data
+test
+*.pem
+*.key
+*.p12
+npm-debug.log*

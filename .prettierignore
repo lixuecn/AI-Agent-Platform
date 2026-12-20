@@ -4,3 +4,5 @@ node_modules
 docs
 specs
 pnpm-lock.yaml
+# 05：由 contracts:export-schemas 生成，测试比对解析后的内容
+packages/contracts/schemas/

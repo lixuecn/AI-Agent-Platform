@@ -1,1 +1,17 @@
-export {};
+export * from './errors';
+export * from './types';
+export * from './registry';
+export * from './sync';
+export * from './recorder';
+export * from './gateway';
+export { sanitizeFilename } from './artifact-store';
+export * from './builtin';
+export * from './builtin/file-generate';
+export * from './builtin/image-generate';
+export * from './builtin/platform-query';
+export * from './providers/image-provider';
+export * from './providers/mock-image';
+export * from './providers/openai-compatible-image';
+export * from './providers/config';
+export * from './providers/image-validate';
+export { builtinDefinitions, syncBuiltinTools } from './seed-sync';

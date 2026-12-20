@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import type { Role } from '@agent-studio/contracts';
+import { isNavVisible, LEGACY_REDIRECTS, NAV_ITEMS, PLACEHOLDER_ROUTES } from '../src/navigation';
+
+const labels = (roles?: Role[]) =>
+  NAV_ITEMS.filter((i) => isNavVisible(i, roles)).map((i) => i.label);
+
+describe('06 REQ-006 主导航', () => {
+  it('按 PRD §6 排列，普通用户看不到开发者中心与管理后台', () => {
+    expect(NAV_ITEMS.map((i) => i.label)).toEqual([
+      '工作台',
+      'Agent 市场',
+      'Jobs 大厅',
+      '工作流',
+      '开发者中心',
+      '积分账户',
+      '管理后台',
+    ]);
+    expect(labels(['USER'])).toEqual(['工作台', 'Agent 市场', 'Jobs 大厅', '工作流', '积分账户']);
+    expect(labels(undefined)).not.toContain('开发者中心');
+  });
+
+  it('开发者可见开发者中心；审核员、运维、管理员可见管理后台', () => {
+    expect(labels(['USER', 'DEVELOPER'])).toContain('开发者中心');
+    expect(labels(['USER', 'DEVELOPER'])).not.toContain('管理后台');
+    for (const r of ['REVIEWER', 'OPERATOR', 'ADMIN'] as const)
+      expect(labels(['USER', r])).toContain('管理后台');
+  });
+
+  it('删除旧的我的 Agent 入口，旧路径重定向到 /developer/agents', () => {
+    const paths = [...NAV_ITEMS, ...PLACEHOLDER_ROUTES].map((i) => i.path);
+    expect(paths.some((p) => p.startsWith('/my/'))).toBe(false);
+    expect(LEGACY_REDIRECTS).toContainEqual({ path: '/my/agents', to: '/developer/agents' });
+    expect(PLACEHOLDER_ROUTES.find((r) => r.path === '/developer/agents')?.roles).toEqual([
+      'DEVELOPER',
+    ]);
+  });
+});

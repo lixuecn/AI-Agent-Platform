@@ -4,10 +4,10 @@
 
 > 项目缺少 `AGENTS.md`；技术背景来自 PRD 和 [01-project-skeleton/design.md](../01-project-skeleton/design.md) 的约定。
 
-- 后端 NestJS，接口前缀 `/api/v1`，统一错误结构（来源：PRD §7.1、§9；01 DES-002）。
-- 认证方式：PRD 允许“安全会话或短期 Access Token + 可撤销刷新”，本设计选择服务端会话（来源：PRD §9；选择理由见 DES-002）。
-- 安全：密码安全哈希、登录限流、会话撤销、RBAC、对象级权限、必要时 CSRF（来源：PRD §10 安全需求）。
-- 数据：`users`、`audit_logs` 表字段（来源：PRD §8）；UUID 主键（来源：PRD §8 约束；01 DES-005）。
+- 后端 NestJS，接口前缀 `/api/v1`，统一错误结构（来源：PRD §7.1、§11；01 DES-002）。
+- 认证方式：PRD 允许“安全会话或短期 Access Token + 可撤销刷新”，本设计选择服务端会话（来源：PRD §11；选择理由见 DES-002）。
+- 安全：密码安全哈希、登录限流、会话撤销、RBAC、对象级权限、必要时 CSRF（来源：PRD §12 安全需求）。
+- 数据：`users`、`audit_logs` 表字段（来源：PRD §10）；UUID 主键（来源：PRD §10 约束；01 DES-005）。
 - 前端：React + Ant Design + React Hook Form + Zod + TanStack Query（来源：PRD §7.1）。
 - 可复用模块（01 交付后存在）：`apps/api/src/common/errors/*`、`common/zod-validation.pipe.ts`、`infra/prisma.service.ts`、`infra/redis.service.ts`、`packages/agent-runtime/src/storage/*`、`apps/web/src/lib/api-client.ts`、`components/state/*`。
 - 测试命令：`pnpm test`、`pnpm test:e2e`（来源：01 DES-008）。
@@ -16,7 +16,7 @@
 
 - [x] DES-001 数据模型（关联 REQ-001、REQ-002、REQ-003、REQ-006、REQ-007）
   - 实现方案：Prisma 新增模型：
-    - `User`：id、email（唯一，存小写）、passwordHash、nickname、avatarKey?、roles（`Role[]` 枚举数组：USER、DEVELOPER、ADMIN）、status（ACTIVE、DISABLED）、createdAt、updatedAt。
+    - `User`：id、email（唯一，存小写）、passwordHash、nickname、avatarKey?、roles（`Role[]` 枚举数组：USER、DEVELOPER、ADMIN；默认 `[USER]`，注册只授予 USER，管理员 CLI 授予 USER + ADMIN）、status（ACTIVE、DISABLED）、createdAt、updatedAt。
     - `Session`：id、userId、tokenHash（sha256，唯一）、expiresAt、lastSeenAt、ip、userAgent、createdAt；索引 userId。
     - `PasswordResetToken`：id、userId、tokenHash（唯一）、expiresAt、usedAt?。
     - `AuditLog`：id、actorId?、action、resourceType、resourceId?、metadata Json、requestId?、createdAt；索引 (resourceType, resourceId)、actorId。
@@ -51,7 +51,7 @@
 - [x] DES-006 审计日志模块（关联 REQ-007）
   - 实现方案：`AuditModule`（全局）导出 `AuditService.record({actorId, action, resourceType, resourceId, metadata})`，自动带当前 requestId；metadata 写入前复用日志脱敏规则；支持传入 Prisma 事务客户端，保证与业务写入同事务。action 命名 `<领域>.<动作>`，如 `user.disable`、`user.password_reset`。
   - 涉及文件：`apps/api/src/audit/{audit.module.ts,audit.service.ts}`、`common/redact.ts`（从 logger 抽出，新增）。
-  - 接口与数据变化：无公开接口（查询界面见 13）。
+  - 接口与数据变化：无公开接口（查询界面见 18）。
   - 验证方式：`audit.int-spec.ts`（事务回滚时审计也回滚；metadata 脱敏）。
   - 完成证据：TASK-002 完成；`audit.int-spec.ts` 2/2、`redact.spec.ts` 通过，修改密码用例验证审计记录了请求的 X-Request-Id。requestId 通过 `common/request-context.ts`（AsyncLocalStorage 保存请求对象）获取。
 - [x] DES-007 前端认证与个人中心（关联 REQ-002.03、REQ-004.04、REQ-005.03）

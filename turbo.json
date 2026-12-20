@@ -20,52 +20,43 @@
     "WEB_BASE_URL",
     "TRUST_PROXY",
     "CREDITS_SIGNUP_GRANT",
-    "CREDITS_ADMIN_ADJUST_MAX"
+    "CREDITS_ADMIN_ADJUST_MAX",
+    "IMAGE_PROVIDER",
+    "IMAGE_API_BASE_URL",
+    "IMAGE_API_KEY",
+    "IMAGE_MODEL",
+    "IMAGE_DOWNLOAD_HOSTS"
   ],
   "tasks": {
     "build": {
-      "dependsOn": [
-        "^build"
-      ],
-      "outputs": [
-        "dist/**"
-      ]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
     },
     "dev": {
-      "dependsOn": [
-        "^build"
-      ],
+      "dependsOn": ["^build"],
       "cache": false,
       "persistent": true
     },
     "lint": {
-      "dependsOn": [
-        "^build"
-      ]
+      "dependsOn": ["^build"]
     },
     "typecheck": {
-      "dependsOn": [
-        "^build"
-      ]
+      "dependsOn": ["^build"]
     },
     "test": {
-      "dependsOn": [
-        "^build"
-      ],
+      "dependsOn": ["^build"],
       "cache": false
     },
     "@agent-studio/api#test": {
-      "dependsOn": [
-        "^build",
-        "@agent-studio/worker#build"
-      ],
+      "dependsOn": ["^build", "@agent-studio/worker#build"],
       "cache": false
     },
     "test:e2e": {
-      "dependsOn": [
-        "^build"
-      ],
+      "dependsOn": ["^build"],
       "cache": false
+    },
+    "@agent-studio/database#typecheck": {
+      "dependsOn": ["^build", "build"]
     }
   }
 }

@@ -1,6 +1,6 @@
 # 01 工程骨架 — 需求
 
-来源：[docs/AI-Agent-Platform-PRD.md](../../docs/AI-Agent-Platform-PRD.md) §7.1、§7.4、§9（统一前缀与错误响应）、§10（可观测性、数据保护）、§11 M1。
+来源：[PRD](../../docs/AI-Agent-Marketplace-PRD.md) §7.1、§7.3、§7.4（技术选型、运行一致性、Monorepo 工程结构）、§11.1（统一 API 前缀）、§12.4（可观测性）。
 
 ## 目标
 
@@ -24,14 +24,14 @@
 ## 非目标
 
 - 任何业务功能（认证、Agent、任务等由后续目录负责）。
-- 生产部署、镜像构建、CI/CD、监控告警（见 [14-deployment-delivery](../14-deployment-delivery/requirements.md)）。
+- 生产部署、镜像构建、CI/CD、监控告警（见 [19-deployment-delivery](../19-deployment-delivery/requirements.md)）。
 
 ## 需求
 
 ### REQ-001 Monorepo 工作区
 
 - REQ-001.01 目录结构
-  - 业务规则：目录与 PRD §7.4 一致：`apps/{web,api,worker}`、`packages/{agent-runtime,workflow-engine,tools,contracts,database}`、`infra/`；共享包名统一前缀 `@agent-studio/`。
+  - 业务规则：骨架阶段建立 `apps/{web,api,worker}`、`packages/{agent-runtime,workflow-engine,tools,contracts,database}`、`infra/`；共享包名统一前缀 `@agent-studio/`。PRD §7.4 的 `packages/agent-gateway`、`packages/orchestration`（由 `workflow-engine` 改名）、`packages/service-governance` 分别由 [09](../09-agent-gateway/requirements.md)、[15](../15-workflow-orchestration/requirements.md)、[10](../10-service-governance/requirements.md) 建立；`agent-runtime`、`tools` 供平台托管能力（[28](../28-hosted-agents/requirements.md)、[04](../04-tool-registry/requirements.md)）使用。
   - 触发条件：开发者克隆仓库后执行 `pnpm install`。
   - 预期结果：所有 workspace 包被识别，应用通过 `workspace:*` 引用共享包。
   - 异常边界：锁文件与 `package.json` 不一致时 `pnpm install --frozen-lockfile` 失败。
@@ -82,7 +82,7 @@
 ### REQ-004 Web 外壳
 
 - REQ-004.01 应用框架：React + TypeScript + Vite + Ant Design（中文语言包），TanStack Query、Zustand 已接入。验收：`pnpm --filter web build` 成功。
-- REQ-004.02 路由与布局：按 PRD §6 预留路由与中文导航（工作台、Agent 市场、我的 Agent、任务中心、工作流、积分账户、管理后台），未实现页面显示“建设中”。验收：E2E 依次点击导航，URL 与页面标题正确。
+- REQ-004.02 路由与布局：按 PRD §6 预留路由与中文导航，未实现页面显示“建设中”；导航项随后续功能目录增减（PRD §6 的最终导航为工作台、Agent 市场、Jobs 大厅、工作流、开发者中心、积分账户、管理后台，由 [06](../06-developer-center/requirements.md) REQ-006 完成调整）。验收：E2E 依次点击导航，URL 与页面标题正确。
 - REQ-004.03 页面状态组件：提供 Loading、Empty、Error（含重试与 requestId）、Forbidden 四种通用组件。验收：组件单元测试分别渲染并断言文案。
 - REQ-004.04 API 客户端：统一前缀、携带 Cookie、解析统一错误为类型化异常；401 时跳转登录（跳转逻辑由 02 接入）。验收：单元测试模拟 400/500 响应断言错误对象含 `code`、`requestId`。
 - REQ-004.05 系统状态：首页页脚显示 API 健康状态（正常/异常）。验收：E2E 在 API 正常时显示“服务正常”。
@@ -90,7 +90,7 @@
 
 ### REQ-005 数据库包
 
-- REQ-005.01 Prisma 接入：`packages/database` 持有 schema、迁移与 PrismaClient 单例导出；所有主键为 UUID（不可预测 ID，PRD §8）。验收：`pnpm db:migrate` 在空库执行成功。
+- REQ-005.01 Prisma 接入：`packages/database` 持有 schema、迁移与 PrismaClient 单例导出；所有主键为 UUID（不可预测 ID，PRD §10）。验收：`pnpm db:migrate` 在空库执行成功。
 - REQ-005.02 测试库隔离：集成测试使用独立数据库（`*_test`），每个测试文件开始前清空业务表。验收：连续运行两次集成测试结果一致。
 - REQ-005.03 种子机制：`pnpm db:seed` 幂等执行，重复执行不产生重复数据。验收：执行两次后记录数不变。
 
@@ -103,7 +103,7 @@
 
 ### REQ-007 本地开发环境
 
-- REQ-007.01 `infra/docker-compose.yml` 提供 PostgreSQL 16 与 Redis 7（`appendonly yes`、`maxmemory-policy noeviction`，PRD §10）。
+- REQ-007.01 `infra/docker-compose.yml` 提供 PostgreSQL 16 与 Redis 7（`appendonly yes`、`maxmemory-policy noeviction`，PRD §12）。
 - REQ-007.02 `.env.example` 列出全部变量及说明，不含真实密钥。
 - REQ-007.03 本机未安装 Docker 时，可用 Homebrew 安装的 PostgreSQL/Redis 运行（已与用户确认）。
 - 验收条件：按 `.env.example` 复制 `.env` 后，`pnpm dev` 启动三个应用，浏览器首页显示“服务正常”。

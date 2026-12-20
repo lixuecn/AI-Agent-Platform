@@ -53,6 +53,13 @@
 
 12 条意见经核实全部成立并已修复：管理员 CLI 默认拒绝提权已存在账号（`--promote-existing` 时重置密码并撤销会话）；生产环境禁止 log 邮件传输并校验 SMTP 配置；日志脱敏 Referer、重置页读取后移除地址栏令牌；测试 Redis 隔离按主机/端口/库号规范化比较（API、Worker、E2E 共用）；创建会话时锁用户行并复核密码哈希与状态；默认不信任代理头（`TRUST_PROXY`）；登录先原子预占尝试次数；健康检查跳过会话解析；重置成功后清空前端会话缓存；退出失败时提示而不跳转；头像存储故障返回 503；Worker 测试前先构建。无不修复项。
 
+## 需求变更记录（2026-12-19：默认角色）
+
+- 原因：PRD §2 规定普通用户需申请开发者身份，原实现注册即授予 USER + DEVELOPER，不满足 REQ-001.01。按用户要求在 02 内直接修正（TASK-001、TASK-004、TASK-006 的相关部分重新验证后保持勾选）。
+- 改动：`schema.prisma` 中 `User.roles` 默认 `[USER]`；新增迁移 `20261219140000_roles_default_user`（修改列默认值，存量用户移除 DEVELOPER，幂等）；`auth.service.ts` 注册只写 USER；`cli/create-admin.ts` 创建 USER + ADMIN；更新 `roles.int-spec.ts`、`auth.int-spec.ts`、`migrate.int-spec.ts`、`e2e/auth.spec.ts`，新增存量清理与重复执行测试。本地开发库迁移后含 DEVELOPER 的用户由 2 个变为 0 个，迁移后 `prisma migrate diff` 为空。
+- 测试：`pnpm typecheck` 12/12、`pnpm lint` 12/12、`pnpm test` 全部通过（api 125、database 51、tools 93、web 24、contracts 6、worker 4、agent-runtime 11 + 8 跳过（未配置 S3））、`pnpm test:e2e` 15/15。
+- Codex 审查：第 1 轮 1 条意见（迁移无法阻止旧版本实例或回滚后重新授予 DEVELOPER）。核实：补充存量清理测试的建议成立并已修复；跨版本写入窗口在项目从未部署、本地单实例的前提下不成立，不加临时约束，上线前检查交由 [19](../19-deployment-delivery/requirements.md) REQ-005.03。第 2 轮通过，无阻塞问题。
+
 ## 开发方式说明
 
 本目录由 Claude 按依赖顺序串行开发，未使用多 agent worktree 并行：仓库尚无任何提交，无法创建 worktree。
