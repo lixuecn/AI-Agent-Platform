@@ -15,6 +15,7 @@ import { AgentMonitor } from './pages/developer/agents/AgentMonitor';
 import { AgentSettings } from './pages/developer/agents/AgentSettings';
 import { RegisterAgent } from './pages/developer/agents/RegisterAgent';
 import { DeveloperCenter } from './pages/developer/DeveloperCenter';
+import { Invocations } from './pages/developer/Invocations';
 import { Rewards } from './pages/developer/Rewards';
 import { AgentProtocolDocs } from './pages/docs/AgentProtocol';
 import { ForgotPassword } from './pages/auth/ForgotPassword';
@@ -61,6 +62,7 @@ export const routes: RouteObject[] = [
         { path: DEVELOPER_AGENT_ROUTES.register, page: <RegisterAgent /> },
         { path: DEVELOPER_AGENT_ROUTES.settings, page: <AgentSettings /> },
         { path: DEVELOPER_AGENT_ROUTES.monitor, page: <AgentMonitor /> },
+        { path: DEVELOPER_AGENT_ROUTES.invocations, page: <Invocations /> },
         { path: DEVELOPER_AGENT_ROUTES.rewards, page: <Rewards /> },
       ].map((r) => ({ path: r.path, element: guard({ roles: ['DEVELOPER'] }, r.page) })),
       ...LEGACY_REDIRECTS.map((r) => ({ path: r.path, element: <Navigate to={r.to} replace /> })),

@@ -9,9 +9,10 @@ import {
   type MarketSort,
 } from '@agent-studio/contracts';
 import { Prisma, registry } from '@agent-studio/database';
+import { agentQuality } from '@agent-studio/service-governance';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
-import { cardOf, detailOf } from './market-view.js';
+import { cardOf, detailOf, qualityFields } from './market-view.js';
 
 /**
  * 每批粗筛条数与最多批数：可执行判定不在 SQL 里，按批补足一页，最坏情况也有上限。
@@ -115,7 +116,8 @@ export class MarketplaceService {
     // 私有（非所有者）、禁用、暂停、未发布等一律 404，不泄露是否存在
     if (!b || !b.version || (b.reason !== null && b.reason !== 'OFFLINE'))
       throw new AppException(ErrorCode.NOT_FOUND, '服务不存在或未公开');
-    return detailOf(b, await this.capabilityNames());
+    const [names, quality] = await Promise.all([this.capabilityNames(), agentQuality(db, [id])]);
+    return detailOf(b, names, quality.get(b.agentId));
   }
 
   private async collect(
@@ -155,8 +157,17 @@ export class MarketplaceService {
       if (exhausted || !lastRow) break;
       cursor = keyOf(q.sort, lastRow);
     }
+    // 质量统计只查最终展示的服务（CR G2-06）
+    const quality = await agentQuality(
+      db,
+      items.map((c) => c.id),
+    );
+    const withQuality = items.map((c) => ({ ...c, ...qualityFields(quality.get(c.id)) }));
     // 下一页从最后检查过的行之后开始：被排除的行不会重复检查，已返回的不会重复出现
-    return { items, nextCursor: !exhausted && lastRow ? cursorOf(q.sort, lastRow) : null };
+    return {
+      items: withQuality,
+      nextCursor: !exhausted && lastRow ? cursorOf(q.sort, lastRow) : null,
+    };
   }
 
   private async candidates(

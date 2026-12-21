@@ -12,7 +12,7 @@
     - 新增 `packages/contracts/src/marketplace.ts`、`apps/api/src/marketplace/{marketplace.module,marketplace.controller,marketplace.service,market-view}.ts`、测试夹具 `apps/api/test/market-fixtures.ts`；
     - 修改 `packages/database/src/repositories/registry.ts`（`judgeExecutable` 单处规则、批量 `resolveExecutableVersions`）、`apps/api/src/registry/registry.controller.ts`（能力字典公开）、`apps/api/src/app.module.ts`、`apps/api/test/registry-helpers.ts`（`publishViaApi`）。
   - 结果：市场接口 13 项、可执行判定 5 项通过。
-  - 待 13/16：评分、成功率、P50 的数值与 `recommended` / `rating` 排序；热门的“近 30 天验收通过次数”口径；详情的评价分页。
+  - 待 13/16：评分的数值与 `recommended` / `rating` 排序；热门的“近 30 天验收通过次数”口径；详情的评价分页。成功率与 P50 已由 10 阶段 2 接入（2026-12-21，`apps/api/test/developer-invocations.int-spec.ts` 第 4 项）。
 - [x] TASK-002 规则匹配服务
   - 关联：REQ-003；DES-002
   - 前置依赖：TASK-001；[10 TASK-002](../10-service-governance/task.md)（并发计数）；质量分量在 [10 TASK-003](../10-service-governance/task.md) 完成前按样本不足处理

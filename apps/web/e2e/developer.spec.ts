@@ -78,7 +78,7 @@ test('普通用户申请 → 审核通过 → 刷新后看到开发者导航与�
   await expect(nav.getByRole('link', { name: '开发者中心' })).toBeVisible();
   await expect(page.getByTestId('developer-profile')).toContainText(name);
   await expect(page.getByTestId('dev-link-我的服务')).not.toContainText('即将上线');
-  await expect(page.getByTestId('dev-link-调用记录')).toContainText('即将上线');
+  await expect(page.getByTestId('dev-link-调用记录')).not.toContainText('即将上线');
   await expect(page.getByTestId('dev-link-接入文档')).not.toContainText('即将上线');
 
   // 修改资料

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import type {
   AgentMonitorView,
@@ -7,12 +7,15 @@ import type {
   AgentSummaryView,
   CapabilityView,
   CredentialView,
+  DeveloperInvocationListView,
+  DeveloperInvocationQuery,
   OwnershipView,
   RunAgentTestInput,
   VerificationMethod,
 } from '@agent-studio/contracts';
 import { ApiError, api } from '../../lib/api-client';
 import { useSession } from '../auth/session';
+import { qs } from '../credits/api';
 
 /** 缓存按会话用户隔离（06 的教训：换号后不显示上一个账号的数据）。 */
 function useScope() {
@@ -219,7 +222,7 @@ export function useRunAgentTest(id: string) {
   });
 }
 
-/** 服务监控（10 REQ-004）：健康状态、探测历史与当前并发；每 30 秒刷新。 */
+/** 服务监控（10 REQ-004）：健康状态、探测历史、当前并发与调用指标；每 30 秒刷新。 */
 export function useAgentMonitor(id: string) {
   const scope = useScope();
   return useQuery({
@@ -227,5 +230,22 @@ export function useAgentMonitor(id: string) {
     queryFn: () => api.get<AgentMonitorView>(`/developer/agents/${id}/metrics`),
     enabled: !!scope,
     refetchInterval: 30_000,
+  });
+}
+
+export type InvocationFilters = Partial<Pick<DeveloperInvocationQuery, 'agentId' | 'status'>>;
+
+/** 调用记录（10 REQ-004.02）：只含摘要字段；游标分页，“加载更多”。 */
+export function useDeveloperInvocations(f: InvocationFilters) {
+  const scope = useScope();
+  return useInfiniteQuery({
+    queryKey: [...REGISTRY_KEY, scope, 'invocations', f] as const,
+    queryFn: ({ pageParam }) =>
+      api.get<DeveloperInvocationListView>(
+        `/developer/invocations${qs({ ...f, cursor: pageParam ?? undefined })}`,
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    enabled: !!scope,
   });
 }

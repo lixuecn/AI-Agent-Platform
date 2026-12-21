@@ -15,7 +15,7 @@
 
 ## 分阶段交付
 
-`agent_invocations` 表由 [13 TASK-001](../13-job-dispatch/task.md) 建立。以下三项依赖它，标为“待 13”，在 13 TASK-001 完成后再开发：
+`agent_invocations` 表由 [13 TASK-001](../13-job-dispatch/task.md) 建立。以下三项依赖它，在 13 完成后作为阶段 2 交付（2026-12-21 完成）：
 
 - DES-003 指标聚合；
 - DES-004 中的 `/developer/invocations` 接口与页面，以及监控页的指标部分；
@@ -53,6 +53,12 @@
    - 数据迁移 `20261221030349_utc_session_timezone_fixup` 作废切换前未使用的密码重置令牌，并把现存会话的有效期限制在 7 天内；
    - 数据迁移 `20261221040000_utc_fixup_expiries`（CR2）校正会话与域名验证（`host_verifications.expires_at/valid_until`）的有效期：按每行时间点减去“UTC 墙上时间 − 数据库默认时区墙上时间”，只缩短不延长，UTC 库上不改变数据。已过期的会话和验证因此不会重新有效。
 8. **监控页入口**：页面为 `/developer/agents/:id/monitor`，“Agent 设置”页增加“服务监控”链接。P0 使用统计卡片与表格，不引入 ECharts。探测历史上限 1600 条，覆盖默认 24 小时的全部探测（86400 ÷ 最短间隔 54 秒）；超过上限时返回 `checksTruncated` 并在页面提示（CR2）。
+
+9. **指标表结构与回算方式（阶段 2）**：计数用独立整型列代替 `counts Json`，便于 30 天求和与约束。原设计“每 5 分钟聚合最近 2 小时”会永久漏掉数小时后才核对出结果的调用和回算停机期间的调用（CR G2-01），改为按 `updated_at` 水位找出有变化的窗口整窗重算，并用全局 advisory lock 避免多 Worker 相互覆盖（G2-05）。
+10. **P50 的计算**：中位数无法由小时值合并，`agentQuality` 的 P50 按原始成功调用实时计算（使用新索引 `agent_invocations(agent_id, created_at)`）；成功率取回算表，最多滞后一个回算周期。耗时只统计成功调用（失败调用的耗时多为超时，会拉高分位数）。
+11. **质量统计不区分版本**：`agentQuality` 按服务汇总近 30 天，新版本发布后沿用旧版本的成功率。PRD 未要求按版本区分；需要时可在 `agent_metrics` 加版本列。
+12. **调用记录的可见范围**：未外发的调用（`attempt_count = 0`）对服务方不可见；他人的 agentId 返回空列表而不是 404，与“只列本人数据”的列表语义一致，同样不泄露是否存在。
+13. **12 的 `recommended` 排序暂不接入**：12 REQ-001.01 的推荐排序“按质量与样本”，质量由成功率与评分各半组成，评分在 16 才有数据。阶段 2 只接入卡片与详情的成功率、P50 和匹配评分；推荐排序在 16 接入评分时一并改为按质量排序，目前仍按发布时间倒序（12 design“分阶段交付”）。
 
 ## 设计项
 
@@ -110,26 +116,37 @@
     - 过期后、清理前不能续期或释放；事务在过期前开始、等到过期后再操作同样被拒绝；
     - 大小写不同的同一 Agent ID 并发获取时不越限。
 
-    “旧 token 写入 Invocation 被拒绝”待 13（`assertFence` 已实现并测试）。
-- [ ] DES-003 指标聚合（关联 REQ-003）— 待 13
+    “旧 token 写入 Invocation 被拒绝”由 13 的 `apps/worker/test/execution.int-spec.ts`「租约过期后旧持有者写入被拒绝」覆盖并通过（阶段 2，2026-12-21）。
+- [x] DES-003 指标聚合（关联 REQ-003）
   - 实现方案：
-    - `AgentMetric(agentId, windowStart, counts Json, p50Ms, p95Ms, queueWaitP95Ms)`，主键 (agentId, windowStart)；
-    - 每 5 分钟聚合最近 2 小时的 `agent_invocations` 并 upsert，百分位用 PostgreSQL `percentile_cont`；
-    - `getAgentQuality(agentId)` 供 12 评分使用，返回值包含样本数。
-  - 涉及文件：`packages/service-governance/src/metrics/*`、`apps/worker/src/jobs/metrics-rollup.ts`（新增）。
-  - 接口与数据变化：新增 `agent_metrics` 表。
-  - 验证方式：`metrics-rollup.int-spec.ts`。
-  - 完成证据：待开发（依赖 [13 TASK-001](../13-job-dispatch/task.md)）。
-- [ ] DES-004 开发者监控接口与页面（关联 REQ-004）— 部分完成
+    - `AgentMetric(agentId, windowStart, total, succeeded, failed, timedOut, unknown, cancelled, p50Ms, p95Ms, queueWaitP95Ms)`，主键 (agentId, windowStart)，计数用独立列（见差异 9）；
+    - 口径：只统计已外发的调用（`attempt_count > 0`），窗口按调用创建（派发）时间的 UTC 小时；超时 = FAILED 且 `AGENT_TIMEOUT`；成功率 = 成功 ÷（成功 + 失败 + 超时），用户取消与结果不明不进分母；样本 < 5 标记不可信；
+    - 用户取消：调用被取消，或用户请求取消（`runs.cancel_requested_at`）之后才结束的调用；外部真实结果仍保留在调用上供审计（CR G2-02）；
+    - `rollupMetrics`：Worker 队列 `agent-metrics` 每 5 分钟执行一次。在全局 advisory lock 事务内，找出水位（回退 10 分钟覆盖未提交写入）之后 `updated_at` 有变化的已外发调用所在的小时窗口，整窗重算并 upsert，再把水位推进到本次开始时刻。首次运行从 90 天保留期起点补算，停机恢复后自动补算（CR G2-01、G2-05）。百分位用 `percentile_cont`；`pruneMetrics` 删除 90 天前的窗口；
+    - `metricsSummary`（监控页，按原始调用实时计算，含进行中）；`metricsHourly` 严格限定在查询范围内，完整小时读回算表，首尾不足一小时的部分实时计算并标记 `partial`（CR G2-03）；小时成功率带样本数与可信标记（G2-07）；
+    - 供 12 使用：`agentSuccessRates`（匹配评分，窗口精确为 [now − 30 天, now]，首个不完整小时与截止小时实时计算，其余完整小时读回算表）；`agentQuality`（市场卡片与详情，另对可信服务实时计算成功调用的 P50，只查最终展示的服务）（CR G2-04、G2-06）。
+  - 涉及文件：`packages/service-governance/src/metrics/metrics.ts`、`apps/worker/src/queues/agent-metrics.ts`（新增）；`apps/worker/src/main.ts`、`packages/contracts/src/{governance,queues}.ts`、12 的 `matching.service.ts`、`market-view.ts`、`marketplace.service.ts`（修改）。
+  - 接口与数据变化：新增 `agent_metrics` 表与 `agent_invocations(agent_id, created_at)` 索引（迁移 `20261222100000_agent_metrics`）；新增 `metrics_rollup_state` 表与 `agent_invocations(updated_at)`、`agent_metrics(window_start)` 索引（迁移 `20261222110000_agent_metrics_rollup_state`）；新增队列 `agent-metrics`；12 的市场卡片/详情 `successRate`（样本不足时保留样本数）、`p50Ms` 与匹配评分的成功率开始有值。
+  - 验证方式：`apps/worker/test/metrics.int-spec.ts`（6）、`apps/api/test/developer-invocations.int-spec.ts`（接入 12 的 1 项）。
+  - 完成证据：全部通过（2026-12-21）：
+    - AT-17：4 成功、1 失败、1 取消 → 成功率 4/5（样本 5，可信）；结果不明单列不进分母；未外发不计；进行中单列；P50 2500、P95 3850、排队 P95 365；
+    - 首次回算补算全部窗口，重复回算结果相同；6 小时后才核对出结果的调用、回算停机期间写入的调用都会补算；超时计入分母；
+    - 执行中取消后外部返回成功或失败，都按用户取消统计；结束之后才请求取消的按真实结果统计；
+    - 两个连接同时回算互斥执行，结果正确；
+    - 小时指标只覆盖查询范围，首尾段实时计算，各段合计等于汇总；同一小时的查询只返回一段；小时成功率带样本不足标记；
+    - 30 天窗口起点落在小时中间时，起点之前同一小时的调用不计入、之后的计入；超过 90 天的窗口被清理；
+    - 样本 4 时市场卡片不展示成功率、保留样本数 4，样本 5 时卡片与详情展示 80% 与 P50，匹配质量分 = (0.8 + 先验) / 2，推荐原因说明只有评分用了中性分。
+- [x] DES-004 开发者监控接口与页面（关联 REQ-004）
   - 实现方案：
     - `GovernanceController` 提供 `GET /developer/agents/:id/metrics?from&to`，只对 Agent 所有者开放，其他人返回 404。返回当前健康状态与原因、探测历史（默认最近 24 小时，最多 1600 条，超出时 `checksTruncated` 为 true）、当前并发占用与上限。
     - 页面 `AgentMonitor` 用统计卡片与表格展示，每 30 秒刷新。
-    - 待 13：`/developer/invocations` 接口（DTO 白名单字段，不含 input/output/用户 ID）与页面、监控页的指标部分。
+    - 监控接口增加 `metrics`（所选时间范围的实时汇总）与 `hourly`（回算的小时窗口）；页面增加指标卡片与小时表格，并链接到该服务的调用记录。
+    - `GET /developer/invocations?agentId&status&from&to&cursor&limit`：按 Agent 开发者归属过滤，只列已外发的调用；DTO 白名单字段（id、agentId、服务名、版本、状态、尝试次数、时间、耗时、错误码），不含输入、输出、错误详情与用户身份；错误码只对等待重试、失败、结果不明、取消返回（重试成功的调用上保留的是此前尝试的错误，CR G2-08）；他人的 agentId 返回空列表（不区分是否存在）；游标分页按 (createdAt, id) 倒序。页面 `/developer/invocations` 支持按服务与状态筛选，筛选条件保存在 URL。
   - 涉及文件：
-    - 新增：`apps/api/src/governance/{governance.service,governance.controller,governance.module}.ts`、`apps/web/src/pages/developer/agents/AgentMonitor.tsx`；
+    - 新增：`apps/api/src/governance/{governance.service,governance.controller,governance.module,invocations-query.service,invocations.controller}.ts`、`apps/web/src/pages/developer/agents/AgentMonitor.tsx`、`apps/web/src/pages/developer/Invocations.tsx`；
     - 修改：`apps/api/src/app.module.ts`、`apps/web/src/features/registry/api.ts`（`useAgentMonitor`）、`apps/web/src/{navigation,router}.tsx`、`apps/web/src/pages/developer/agents/AgentSettings.tsx`。
-  - 接口与数据变化：`AgentMonitorView`、`agentMonitorQuerySchema`（`packages/contracts/src/governance.ts`）。
-  - 验证方式：`apps/api/test/governance-api.int-spec.ts`（4）、`apps/web/e2e/developer-monitor.spec.ts`（1）。
+  - 接口与数据变化：`AgentMonitorView`（增加 `metrics`、`hourly`）、`agentMonitorQuerySchema`、`DeveloperInvocationView`、`developerInvocationQuerySchema`（`packages/contracts/src/governance.ts`）。
+  - 验证方式：`apps/api/test/governance-api.int-spec.ts`（4）、`apps/api/test/developer-invocations.int-spec.ts`（4）、`apps/web/e2e/developer-monitor.spec.ts`（1）。
   - 完成证据：已通过的部分如下：
     - 接口测试 4 项通过：
       - 所有者可见健康状态、带版本号的探测历史与当前并发，列表与详情显示真实健康状态；
@@ -139,7 +156,10 @@
     - E2E 通过：从服务配置页进入监控页，看到离线状态与原因、探测历史和当前并发；他人不可查看；
     - `pnpm test:e2e` 36 项全部通过（2026-12-20）。
 
-    调用记录与指标部分待 13，本项保持未勾选。
+    阶段 2（2026-12-21）：
+    - 调用记录接口 3 项通过：只返回白名单字段、分页与筛选；他人列表为空、普通用户 403、参数 400；监控接口返回实时指标、小时窗口为空直到回算；
+    - 未发布服务的监控响应包含全零指标；
+    - E2E 通过：监控页显示成功率 50.0%、样本不足与 P50，点击“查看调用记录”进入筛选后的列表，按状态筛选，他人看到空列表；`pnpm test:e2e` 41 项全部通过。
 
 ## 待确认项
 

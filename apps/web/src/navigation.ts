@@ -57,7 +57,7 @@ export const DEVELOPER_LINKS: (NavItem & { desc: string; ready: boolean })[] = [
     desc: '查看平台对你服务的调用与错误',
     auth: true,
     roles: DEVELOPER_ONLY,
-    ready: false,
+    ready: true,
   },
   {
     path: '/developer/rewards',
@@ -81,6 +81,8 @@ export const DEVELOPER_AGENT_ROUTES = {
   register: '/developer/agents/register',
   settings: '/developer/agents/:id/settings',
   monitor: '/developer/agents/:id/monitor',
+  /** 10：调用记录 */
+  invocations: '/developer/invocations',
   /** 11：贡献奖励 */
   rewards: '/developer/rewards',
 } as const;

@@ -15,7 +15,7 @@ import {
   platformFeeOf,
 } from '@agent-studio/contracts';
 import { pricing, registry } from '@agent-studio/database';
-import { leaseOccupancies, limitOf } from '@agent-studio/service-governance';
+import { agentSuccessRates, leaseOccupancies, limitOf } from '@agent-studio/service-governance';
 import { AppException } from '../../common/errors/app-exception.js';
 import { PrismaService } from '../../infra/prisma.service.js';
 import { createInputChecker } from './input-check.js';
@@ -87,9 +87,11 @@ export class MatchingService {
         LIMIT ${MATCH_SCAN_BATCH}`;
       if (rows.length === 0) break;
       const ids = rows.map((r) => r.id);
-      const [judged, occupancy] = await Promise.all([
+      const [judged, occupancy, successRates] = await Promise.all([
         registry.resolveExecutableVersions(db, ids, { viewerId }),
         leaseOccupancies(db, ids),
+        // 只读回算的成功率，不计算用不到的 P50（CR G2-06）
+        agentSuccessRates(db, ids),
       ]);
 
       for (const id of ids) {
@@ -159,7 +161,11 @@ export class MatchingService {
           // 技能匹配按兼容的能力计算
           matched: compatible.length,
           required: required.length,
-          successRate: { value: null, samples: 0 },
+          // 10 DES-003：近 30 天成功率（样本不足时 scoreOf 用中性先验）；评分待 16 接入
+          successRate: {
+            value: successRates.get(id)?.value ?? null,
+            samples: successRates.get(id)?.sampleCount ?? 0,
+          },
           rating: { value: null, samples: 0 },
           totalCredits: total,
           budgetCredits: req.budgetCredits,

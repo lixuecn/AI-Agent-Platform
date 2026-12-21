@@ -55,7 +55,7 @@ async function published(email: string) {
   return { dev, id, versionId: version.id, url: `/api/v1/developer/agents/${id}` };
 }
 
-describe('10 REQ-004 开发者服务监控（第一段：健康与并发）', () => {
+describe('10 REQ-004 开发者服务监控（健康、并发与调用指标）', () => {
   it('返回健康状态、时间范围内的探测历史（含版本号）与当前并发；列表与详情显示真实健康状态', async () => {
     const { dev, id, versionId, url } = await published('mon@example.com');
     const db = prismaOf(app);
@@ -173,6 +173,20 @@ describe('10 REQ-004 开发者服务监控（第一段：健康与并发）', ()
       checks: [],
       checksTruncated: false,
       concurrency: { current: 0, pendingReconcile: 0, limit: null },
+      metrics: {
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+        timedOut: 0,
+        unknown: 0,
+        cancelled: 0,
+        inFlight: 0,
+        successRate: { value: null, sampleCount: 0, trusted: false },
+        p50Ms: null,
+        p95Ms: null,
+        queueWaitP95Ms: null,
+      },
+      hourly: [],
     });
   });
 

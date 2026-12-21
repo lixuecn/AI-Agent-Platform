@@ -3,6 +3,8 @@ export const QueueName = {
   SYSTEM_SMOKE: 'system-smoke',
   /** 10：受控健康探测 */
   AGENT_HEALTH: 'agent-health',
+  /** 10：调用指标按小时回算 */
+  AGENT_METRICS: 'agent-metrics',
   /** 13：派发与调用外部 Agent（含技术重试） */
   AGENT_DISPATCH: 'agent-dispatch',
   /** 13：异步任务状态轮询 */

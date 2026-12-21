@@ -6,14 +6,19 @@ import {
   MONITOR_MAX_CHECKS,
   MONITOR_MAX_RANGE_MS,
 } from '@agent-studio/contracts';
-import { concurrencyLimit, leaseOccupancy } from '@agent-studio/service-governance';
+import {
+  concurrencyLimit,
+  leaseOccupancy,
+  metricsHourly,
+  metricsSummary,
+} from '@agent-studio/service-governance';
 import type { AuthUser } from '../auth/auth.types.js';
 import { assertAccessible } from '../auth/ownership.js';
 import { PrismaService } from '../infra/prisma.service.js';
 
 /**
- * 开发者服务监控（10 REQ-004 第一段）：健康状态与历史、当前并发。
- * 调用指标与调用记录依赖 13 的 agent_invocations，随 13 接入。
+ * 开发者服务监控（10 REQ-004）：健康状态与历史、当前并发、调用指标（DES-003）。
+ * 调用记录见 InvocationsQueryService。
  */
 @Injectable()
 export class GovernanceService {
@@ -41,7 +46,7 @@ export class GovernanceService {
         to.getTime() - MONITOR_MAX_RANGE_MS,
       ),
     );
-    const [state, checks, occupancy, limit] = await Promise.all([
+    const [state, checks, occupancy, limit, metrics, hourly] = await Promise.all([
       this.db.agentHealthState.findUnique({ where: { agentId: owned.id } }),
       this.db.agentHealthCheck.findMany({
         where: { agentId: owned.id, observedAt: { gte: from, lte: to } },
@@ -50,6 +55,8 @@ export class GovernanceService {
       }),
       leaseOccupancy(this.db, owned.id),
       owned.currentVersionId ? concurrencyLimit(this.db, owned.id) : Promise.resolve(null),
+      metricsSummary(this.db, owned.id, from, to),
+      metricsHourly(this.db, owned.id, from, to),
     ]);
     const checksTruncated = checks.length > MONITOR_MAX_CHECKS;
     if (checksTruncated) checks.length = MONITOR_MAX_CHECKS;
@@ -79,6 +86,8 @@ export class GovernanceService {
       })),
       checksTruncated,
       concurrency: { ...occupancy, limit },
+      metrics,
+      hourly,
     };
   }
 }

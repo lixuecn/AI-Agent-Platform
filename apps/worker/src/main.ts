@@ -14,6 +14,7 @@ import {
   HEALTH_TICK_SCHEDULER,
 } from './queues/agent-health.js';
 import { startExecution } from './queues/execution.js';
+import { startMetricsRollup } from './queues/agent-metrics.js';
 import { createSmokeProcessor } from './queues/system-smoke.js';
 import { installShutdown } from './shutdown.js';
 
@@ -101,6 +102,9 @@ async function main(): Promise<void> {
       { name: 'agent-health-queue', close: () => healthQueue.close() },
     );
   }
+
+  // 10：调用指标按小时回算（每 METRICS_ROLLUP_MS 一次，单并发）
+  closers.push(...(await startMetricsRollup(prisma, redis, logger)));
 
   // 13：Outbox 派发、调用执行、异步轮询与恢复核对
   const wrapper = config.CREDENTIALS_MASTER_KEY

@@ -11,6 +11,7 @@ import {
   type SampledValue,
 } from '@agent-studio/contracts';
 import type { registry } from '@agent-studio/database';
+import type { AgentQuality } from '@agent-studio/service-governance';
 
 /**
  * 市场展示 DTO（12 DES-001）：白名单字段，只取自冻结版本快照与价格版本；
@@ -22,7 +23,7 @@ type Snapshot = Record<string, unknown>;
 
 const SUMMARY_CHARS = 140;
 
-/** 质量统计接入前（10 TASK-003 成功率、16 评分）：一律视为样本不足，不展示数值。 */
+/** 评分接入前（16）、以及没有质量统计的服务：一律视为样本不足，不展示数值。 */
 const NO_SAMPLES: SampledValue = { value: null, sampleCount: 0, trusted: false };
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -33,7 +34,27 @@ function healthOf(b: Batch): AgentHealthStatus {
   return b.health as AgentHealthStatus;
 }
 
-export function cardOf(b: Batch, capabilityNames: Map<string, string>): MarketAgentCard {
+/**
+ * `quality` 来自 10 的 agentQuality（近 30 天，按服务汇总，不区分版本）；
+ * 样本不足时不展示数值（trusted 为 false，p50 为空），保留样本数。
+ */
+/** 卡片中的质量字段（列表在筛选完成后单独填充）。 */
+export function qualityFields(
+  quality?: AgentQuality,
+): Pick<MarketAgentCard, 'successRate' | 'p50Ms'> {
+  if (!quality) return { successRate: NO_SAMPLES, p50Ms: null };
+  const s = quality.successRate;
+  return s.trusted
+    ? { successRate: s, p50Ms: quality.p50Ms }
+    : // 样本不足时保留真实样本数、隐藏数值（CR G2-10）
+      { successRate: { value: null, sampleCount: s.sampleCount, trusted: false }, p50Ms: null };
+}
+
+export function cardOf(
+  b: Batch,
+  capabilityNames: Map<string, string>,
+  quality?: AgentQuality,
+): MarketAgentCard {
   const v = b.version!;
   const s = (v.snapshot ?? {}) as Snapshot;
   const description = str(s.description) ?? '';
@@ -53,9 +74,8 @@ export function cardOf(b: Batch, capabilityNames: Map<string, string>): MarketAg
     health: healthOf(b),
     callable: b.reason === null,
     rating: NO_SAMPLES,
-    successRate: NO_SAMPLES,
+    ...qualityFields(quality),
     executionMode: oneOf(EXECUTION_MODES, v.executionMode, 'sync'),
-    p50Ms: null,
     developerName: b.developerProfile?.displayName ?? '',
     version: v.version,
     publishedAt: v.publishedAt.toISOString(),
@@ -92,7 +112,11 @@ function inputFieldsOf(schema: unknown): InputFieldSummary[] {
   });
 }
 
-export function detailOf(b: Batch, capabilityNames: Map<string, string>): MarketAgentDetail {
+export function detailOf(
+  b: Batch,
+  capabilityNames: Map<string, string>,
+  quality?: AgentQuality,
+): MarketAgentDetail {
   const v = b.version!;
   const s = (v.snapshot ?? {}) as Snapshot;
   const inputSchema = s.inputSchema ?? v.capabilities[0]?.inputSchema;
@@ -101,7 +125,7 @@ export function detailOf(b: Batch, capabilityNames: Map<string, string>): Market
   const examples = (inputSchema as { examples?: unknown } | undefined)?.examples;
   const limits = (v.limits ?? {}) as { timeoutSeconds?: unknown };
   return {
-    ...cardOf(b, capabilityNames),
+    ...cardOf(b, capabilityNames, quality),
     description: str(s.description) ?? '',
     inputFields: inputFieldsOf(inputSchema),
     outputDescription: str(outputSchema?.description) ?? str(outputSchema?.title),

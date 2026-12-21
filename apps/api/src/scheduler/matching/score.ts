@@ -91,6 +91,17 @@ export function reasonsOf(
       `当前满载（${i.occupancy}/${i.limit}），需排队，最长等待 ${MATCH_QUEUE_MAX_WAIT_MS / 60_000} 分钟`,
     );
   else out.push(`当前负载 ${i.occupancy}/${i.limit}`);
-  if (r.insufficientSamples) out.push('质量样本不足，按中性分计算');
+  if (r.insufficientSamples) {
+    // 分别说明哪一项用了中性分（CR G2-10）
+    const sr = qualityPart(i.successRate).trusted;
+    const rt = qualityPart(i.rating).trusted;
+    out.push(
+      !sr && !rt
+        ? '质量样本不足，按中性分计算'
+        : !sr
+          ? '成功率样本不足，成功率按中性分计算'
+          : '评分样本不足，评分按中性分计算',
+    );
+  }
   return out;
 }
