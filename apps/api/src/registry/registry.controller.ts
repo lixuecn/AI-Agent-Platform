@@ -14,19 +14,20 @@ import {
   updateAgentSchema,
 } from '@agent-studio/contracts';
 import type { AuthUser } from '../auth/auth.types.js';
-import { CurrentUser, Roles } from '../auth/decorators.js';
+import { CurrentUser, Public, Roles } from '../auth/decorators.js';
 import { ZodBody, ZodQuery } from '../common/zod-validation.pipe.js';
 import { hostnameOf, VerificationService } from '../verification/verification.service.js';
 import { RegistryService } from './registry.service.js';
 
 const uuid = new ParseUUIDPipe();
 
-/** 能力字典（登录用户可读，注册表单使用）。 */
+/** 能力字典（注册表单与 12 市场筛选使用；游客可读，只含公开的名称与说明）。 */
 @Controller('capabilities')
 export class CapabilitiesController {
   constructor(private readonly registry: RegistryService) {}
 
   @Get()
+  @Public()
   list(): Promise<CapabilityView[]> {
     return this.registry.capabilities();
   }

@@ -18,6 +18,8 @@ import { DevModule } from './dev/dev.module.js';
 import { HealthModule } from './health/health.module.js';
 import { InfraModule } from './infra/infra.module.js';
 import { MailModule } from './mail/mail.module.js';
+import { MarketplaceModule } from './marketplace/marketplace.module.js';
+import { MatchingModule } from './scheduler/matching/matching.module.js';
 import { AgentTestsModule } from './agent-tests/agent-tests.module.js';
 import { GovernanceModule } from './governance/governance.module.js';
 import { RewardsModule } from './rewards/rewards.module.js';
@@ -46,6 +48,8 @@ export class AppModule implements NestModule {
         AgentTestsModule,
         GovernanceModule,
         RewardsModule,
+        MarketplaceModule,
+        MatchingModule,
         ToolsModule,
         HealthModule,
         ...(env.NODE_ENV === 'production' ? [] : [DevModule]),

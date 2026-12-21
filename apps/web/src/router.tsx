@@ -5,6 +5,7 @@ import { AppLayout } from './layouts/AppLayout';
 import {
   DEVELOPER_AGENT_ROUTES,
   LEGACY_REDIRECTS,
+  MARKET_ROUTES,
   type NavItem,
   PLACEHOLDER_ROUTES,
 } from './navigation';
@@ -22,6 +23,8 @@ import { ResetPassword } from './pages/auth/ResetPassword';
 import { ComingSoon } from './pages/ComingSoon';
 import { Credits } from './pages/Credits';
 import { Home } from './pages/Home';
+import { AgentDetail } from './pages/market/AgentDetail';
+import { Market } from './pages/market/Market';
 import { NotFound } from './pages/NotFound';
 import { Profile } from './pages/Profile';
 
@@ -44,6 +47,8 @@ export const routes: RouteObject[] = [
       { path: '/account/credits', element: guard({ auth: true }, <Credits />) },
       { path: '/developer', element: guard({ auth: true }, <DeveloperCenter />) },
       { path: '/docs/agent-protocol', element: <AgentProtocolDocs /> },
+      { path: MARKET_ROUTES.list, element: <Market /> },
+      { path: MARKET_ROUTES.detail, element: <AgentDetail /> },
       ...[
         { path: DEVELOPER_AGENT_ROUTES.list, page: <AgentList /> },
         { path: DEVELOPER_AGENT_ROUTES.register, page: <RegisterAgent /> },

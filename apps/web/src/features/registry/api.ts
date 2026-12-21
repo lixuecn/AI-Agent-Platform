@@ -27,6 +27,8 @@ export function useCapabilities() {
     queryKey: ['capabilities'],
     queryFn: () => api.get<CapabilityView[]>('/capabilities'),
     staleTime: 5 * 60_000,
+    // 公开字典：会话失效时保留（12 市场游客筛选使用）
+    meta: { public: true },
   });
 }
 

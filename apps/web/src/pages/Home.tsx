@@ -5,9 +5,12 @@ import {
   SendOutlined,
   StarFilled,
 } from '@ant-design/icons';
-import { Button, Card, Col, Flex, Row, Space, Typography } from 'antd';
+import { Button, Card, Col, Flex, Row, Skeleton, Space, Typography } from 'antd';
 import { Link } from 'react-router-dom';
+import { ErrorState } from '../components/state';
 import { useSession } from '../features/auth/session';
+import { AgentCard } from '../features/marketplace/AgentCard';
+import { useFeatured } from '../features/marketplace/api';
 import { usePageTitle } from '../lib/use-page-title';
 
 const FEATURES = [
@@ -16,14 +19,14 @@ const FEATURES = [
     tint: 'tint-mint',
     title: '接入你的 Agent 服务',
     desc: '按标准协议部署自己的 Agent API，注册到平台后被市场匹配和调用，按使用获得积分奖励。',
-    link: { to: '/docs/agent-protocol', label: '查看接入文档' },
+    link: { to: '/developer', label: '成为开发者' },
   },
   {
     icon: <SendOutlined />,
     tint: 'tint-lavender',
     title: '提交任务，自动执行',
     desc: '描述需求并选择 Agent 或工作流，平台异步调度执行，过程中的每一步都实时可见。',
-    link: { to: '/jobs', label: '发布任务' },
+    link: { to: '/jobs/new', label: '发布任务' },
   },
   {
     icon: <AuditOutlined />,
@@ -114,36 +117,7 @@ export function Home() {
         ))}
       </Row>
 
-      <section>
-        <Flex align="baseline" gap={8} style={{ marginBottom: 16 }}>
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            热门 Agent
-          </Typography.Title>
-          <Typography.Text type="secondary">即将上线</Typography.Text>
-        </Flex>
-        <Card className="glass" styles={{ body: { padding: '56px 24px' } }}>
-          <Flex vertical align="center" gap={10} style={{ textAlign: 'center' }}>
-            <span
-              className="feature-icon"
-              style={{
-                width: 72,
-                height: 72,
-                borderRadius: '50%',
-                fontSize: 30,
-                background: '#fff',
-              }}
-            >
-              <RobotOutlined />
-            </span>
-            <Typography.Title level={5} style={{ margin: '10px 0 0' }}>
-              还没有热门 Agent
-            </Typography.Title>
-            <Typography.Text type="secondary">
-              Agent 市场上线后，这里会根据使用量和评分展示最受欢迎的 Agent。
-            </Typography.Text>
-          </Flex>
-        </Card>
-      </section>
+      <Featured />
 
       <Card className="glass" styles={{ body: { padding: '30px 34px' } }}>
         <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 22 }}>
@@ -165,5 +139,59 @@ export function Home() {
         </Row>
       </Card>
     </Flex>
+  );
+}
+
+/** 热门服务（12 REQ-004.01）：验收统计接入前按发布时间展示。 */
+function Featured() {
+  const q = useFeatured();
+  const items = q.data?.items ?? [];
+  return (
+    <section aria-label="热门 Agent">
+      <Flex align="baseline" justify="space-between" style={{ marginBottom: 16 }}>
+        <Typography.Title level={4} style={{ margin: 0 }}>
+          热门 Agent
+        </Typography.Title>
+        <Link to="/agents" className="explore-link">
+          查看全部 <ArrowRightOutlined style={{ fontSize: 12 }} />
+        </Link>
+      </Flex>
+      {q.isPending ? (
+        <Skeleton active />
+      ) : q.isError ? (
+        <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+      ) : items.length === 0 ? (
+        <Card className="glass" styles={{ body: { padding: '56px 24px' } }}>
+          <Flex vertical align="center" gap={10} style={{ textAlign: 'center' }}>
+            <span
+              className="feature-icon"
+              style={{
+                width: 72,
+                height: 72,
+                borderRadius: '50%',
+                fontSize: 30,
+                background: '#fff',
+              }}
+            >
+              <RobotOutlined />
+            </span>
+            <Typography.Title level={5} style={{ margin: '10px 0 0' }}>
+              还没有上架的 Agent
+            </Typography.Title>
+            <Typography.Text type="secondary">
+              服务方发布并通过审核后，会出现在这里。
+            </Typography.Text>
+          </Flex>
+        </Card>
+      ) : (
+        <Row gutter={[16, 16]}>
+          {items.map((a) => (
+            <Col key={a.id} xs={24} md={12} xl={6}>
+              <AgentCard agent={a} />
+            </Col>
+          ))}
+        </Row>
+      )}
+    </section>
   );
 }

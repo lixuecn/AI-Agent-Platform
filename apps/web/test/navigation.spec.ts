@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Role } from '@agent-studio/contracts';
-import { isNavVisible, LEGACY_REDIRECTS, NAV_ITEMS, PLACEHOLDER_ROUTES } from '../src/navigation';
+import {
+  isNavVisible,
+  LEGACY_REDIRECTS,
+  MARKET_ROUTES,
+  NAV_ITEMS,
+  PLACEHOLDER_ROUTES,
+} from '../src/navigation';
 
 const labels = (roles?: Role[]) =>
   NAV_ITEMS.filter((i) => isNavVisible(i, roles)).map((i) => i.label);
@@ -33,5 +39,11 @@ describe('06 REQ-006 主导航', () => {
     expect(LEGACY_REDIRECTS).toContainEqual({ path: '/my/agents', to: '/developer/agents' });
     // 07 起 /developer/agents 是真实页面，不再是占位路由
     expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/developer/agents'))).toBe(false);
+  });
+
+  it('12：/agents 与 /agents/:id 是公开的真实页面，不再是占位路由；发布任务仍需登录', () => {
+    expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/agents'))).toBe(false);
+    expect(MARKET_ROUTES).toEqual({ list: '/agents', detail: '/agents/:id' });
+    expect(PLACEHOLDER_ROUTES.find((r) => r.path === '/jobs/new')?.auth).toBe(true);
   });
 });

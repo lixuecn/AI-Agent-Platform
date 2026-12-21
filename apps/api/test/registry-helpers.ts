@@ -121,3 +121,37 @@ export function createDraft(
 ): request.Test {
   return c.post('/api/v1/developer/agents').send({ draft });
 }
+
+/**
+ * 走真实接口发布一个 Agent：建草稿 → 提交（前置条件桩）→ 审核员批准。
+ * 审核员按 app 复用（注册有频率限制）；调用方需在 afterEach 中 vi.restoreAllMocks()。
+ */
+export async function publishViaApi(
+  app: INestApplication,
+  dev: Client,
+  draft: Record<string, unknown> = COMPLETE_DRAFT,
+): Promise<string> {
+  stubPrerequisites(app);
+  const created = await createDraft(dev, draft);
+  if (created.status !== 201) throw new Error(`建草稿失败：${JSON.stringify(created.body)}`);
+  const id = created.body.id as string;
+  const sub = await dev.post(`/api/v1/developer/agents/${id}/publish`).send({ draftRevision: 1 });
+  if (sub.status !== 200) throw new Error(`提交失败：${JSON.stringify(sub.body)}`);
+  const ok = await (
+    await reviewerOf(app)
+  )
+    .post(`/api/v1/admin/agents/${id}/approve`)
+    .send({ draftRevision: sub.body.draftRevision, reviewRound: sub.body.reviewRound });
+  if (ok.status !== 200) throw new Error(`批准失败：${JSON.stringify(ok.body)}`);
+  return id;
+}
+
+const reviewers = new WeakMap<INestApplication, Client>();
+async function reviewerOf(app: INestApplication): Promise<Client> {
+  const cached = reviewers.get(app);
+  // resetState 会清空用户：缓存的审核员不存在时重新创建
+  if (cached && (await prismaOf(app).user.count({ where: { id: cached.userId } }))) return cached;
+  const r = await withRoles(app, `reviewer-${Date.now()}@example.com`, ['USER', 'REVIEWER']);
+  reviewers.set(app, r);
+  return r;
+}

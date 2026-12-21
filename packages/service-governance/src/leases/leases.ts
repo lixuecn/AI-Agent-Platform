@@ -49,7 +49,12 @@ export async function concurrencyLimit(
         })
       )?.currentVersion;
   if (!version) return null;
-  const declared = Number((version.limits as { maxConcurrency?: unknown }).maxConcurrency);
+  return limitOf(version.limits);
+}
+
+/** 由版本 limits 计算并发上限（单个与批量查询共用这一条规则）。 */
+export function limitOf(limits: unknown): number {
+  const declared = Number((limits as { maxConcurrency?: unknown } | null)?.maxConcurrency);
   const max = Number.isInteger(declared) && declared > 0 ? declared : 1;
   return Math.min(max, PLATFORM_AGENT_MAX_CONCURRENCY);
 }
@@ -220,4 +225,29 @@ export async function leaseOccupancy(
   const of = (s: string) => groups.find((g) => g.status === s)?._count._all ?? 0;
   const pending = of('EXPIRED_PENDING_RECONCILE');
   return { current: of('ACTIVE') + pending, pendingReconcile: pending };
+}
+
+/** 批量占用：每个 Agent 的占用数（含待核对）与最近一次取得租约的时间（匹配并列时按它轮转）。 */
+export async function leaseOccupancies(
+  db: PrismaClient | Tx,
+  agentIds: string[],
+): Promise<Map<string, { current: number; lastAcquiredAt: Date | null }>> {
+  const out = new Map<string, { current: number; lastAcquiredAt: Date | null }>();
+  if (agentIds.length === 0) return out;
+  for (const id of agentIds) out.set(id, { current: 0, lastAcquiredAt: null });
+  const [occupied, last] = await Promise.all([
+    db.serviceLease.groupBy({
+      by: ['agentId'],
+      where: { agentId: { in: agentIds }, status: { in: [...OCCUPYING] } },
+      _count: { _all: true },
+    }),
+    db.serviceLease.groupBy({
+      by: ['agentId'],
+      where: { agentId: { in: agentIds } },
+      _max: { acquiredAt: true },
+    }),
+  ]);
+  for (const g of occupied) out.get(g.agentId)!.current = g._count._all;
+  for (const g of last) out.get(g.agentId)!.lastAcquiredAt = g._max.acquiredAt;
+  return out;
 }

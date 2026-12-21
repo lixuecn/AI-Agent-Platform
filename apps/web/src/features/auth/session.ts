@@ -27,8 +27,12 @@ export function hasRole(user: UserSummary | null, role: Role): boolean {
 export function installSessionExpiryHandler(queryClient: QueryClient): void {
   setUnauthenticatedHandler(() => {
     queryClient.setQueryData(SESSION_KEY, null);
-    // 会话失效时丢弃所有用户数据缓存（积分等），换账号登录后不会看到上一个用户的数据
-    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== SESSION_KEY[0] });
+    // 会话失效时丢弃所有用户数据缓存（积分等），换账号登录后不会看到上一个用户的数据。
+    // 公开数据（meta.public：市场、能力字典）保留：游客打开页面时 /users/me 的 401 会触发这里，
+    // 若移除正在请求的公开查询，页面会一直停在加载中（12）
+    queryClient.removeQueries({
+      predicate: (q) => q.queryKey[0] !== SESSION_KEY[0] && q.meta?.public !== true,
+    });
   });
 }
 

@@ -29,7 +29,7 @@ export function isNavVisible(item: NavItem, roles: readonly Role[] | undefined):
 }
 
 /** 已实现的页面（其余先显示“建设中”）。 */
-const IMPLEMENTED = new Set(['/account/credits', '/developer']);
+const IMPLEMENTED = new Set(['/account/credits', '/developer', '/agents']);
 
 const DEVELOPER_ONLY: readonly Role[] = ['DEVELOPER'];
 
@@ -88,12 +88,14 @@ export const DEVELOPER_AGENT_ROUTES = {
 export const PLACEHOLDER_ROUTES: NavItem[] = [
   ...NAV_ITEMS.filter((item) => !IMPLEMENTED.has(item.path)),
   ...DEVELOPER_LINKS.filter((l) => !l.ready),
-  { path: '/agents/:id', label: 'Agent 详情' },
   { path: '/jobs/new', label: '发布任务', auth: true },
   { path: '/jobs/:id', label: '任务详情', auth: true },
   { path: '/runs/:id', label: '执行详情', auth: true },
   { path: '/admin/*', label: '管理后台', auth: true, roles: MANAGEMENT_ROLES },
 ];
+
+/** 12：公开市场（游客可访问）。 */
+export const MARKET_ROUTES = { list: '/agents', detail: '/agents/:id' } as const;
 
 /** 已删除的旧路径 → 新路径（06 REQ-006）。 */
 export const LEGACY_REDIRECTS: { path: string; to: string }[] = [
