@@ -155,7 +155,10 @@ describe('07 REQ-004 版本冻结约束', () => {
       await tx.agentVersion.update({ where: { id: bare.id }, data: { status: 'SUPERSEDED' } });
       const v2 = await tx.agentVersion.create({
         data: {
-          ...(({ id: _i, status: _s, publishedAt: _p, ...rest }) => rest)(bare),
+          // 价格版本属于版本 1，不能复用（11 触发器为版本 2 自动创建）
+          ...(({ id: _i, status: _s, publishedAt: _p, priceVersionId: _pv, ...rest }) => rest)(
+            bare,
+          ),
           version: 2,
           snapshot: {},
           limits: {},

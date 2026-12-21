@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CreditHold, CreditLedger, Prisma } from '../generated/prisma/client';
 import { CreditsError } from '../errors';
 import { type Db, inTransaction, type TransactionClient } from './db';
+import { canonicalUuid, canonicalUuidOrNull } from './ids';
 
 /**
  * 积分仓储（03 DES-002 / DES-004）。账户余额只在这里变更，每次变更同时写追加式流水；
@@ -13,6 +14,8 @@ export const DEFAULT_ADJUST_MAX = 100_000;
 export interface HoldRefs {
   jobId?: string | null;
   runId?: string | null;
+  /** 11：冻结对应的报价快照 */
+  quoteId?: string | null;
 }
 
 export interface HoldResult {
@@ -102,14 +105,19 @@ export async function hold(
   return inTransaction(db, async (tx) => {
     const id = randomUUID();
     const inserted = await tx.$queryRaw<{ id: string }[]>`
-      INSERT INTO credit_holds (id, user_id, amount, status, job_id, run_id, business_key)
+      INSERT INTO credit_holds (id, user_id, amount, status, job_id, run_id, quote_id, business_key)
       VALUES (${id}::uuid, ${userId}::uuid, ${amount}, 'HELD', ${refs.jobId ?? null}::uuid,
-              ${refs.runId ?? null}::uuid, ${businessKey})
+              ${refs.runId ?? null}::uuid, ${refs.quoteId ?? null}::uuid, ${businessKey})
       ON CONFLICT (business_key) DO NOTHING
       RETURNING id`;
     if (inserted.length === 0) {
       const existing = await tx.creditHold.findUniqueOrThrow({ where: { businessKey } });
-      if (existing.userId !== userId || existing.amount !== amount) {
+      // 关联（任务、运行、报价）也是参数的一部分：同键不同报价不能复用旧冻结
+      const sameRefs =
+        existing.jobId === canonicalUuidOrNull(refs.jobId, '任务 ID') &&
+        existing.runId === canonicalUuidOrNull(refs.runId, '运行 ID') &&
+        existing.quoteId === canonicalUuidOrNull(refs.quoteId, '报价 ID');
+      if (existing.userId !== userId || existing.amount !== amount || !sameRefs) {
         throw new CreditsError('IDEMPOTENCY_CONFLICT', '业务键已被不同参数的冻结使用');
       }
       return { hold: existing, created: false };
@@ -133,6 +141,59 @@ export async function hold(
 
 // ───────────── 结算 / 释放 ─────────────
 
+/** 锁定冻结行：同一冻结的并发结算/释放串行化，终态只能到达一次（REQ-003.03）。 */
+async function lockHold(tx: TransactionClient, holdId: string): Promise<CreditHold> {
+  const locked = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM credit_holds WHERE id = ${holdId}::uuid FOR UPDATE`;
+  if (locked.length === 0) throw new CreditsError('HOLD_NOT_FOUND', '冻结记录不存在');
+  return tx.creditHold.findUniqueOrThrow({ where: { id: holdId } });
+}
+
+/** 在已锁定的 HELD 冻结上完成终态：消耗记 SETTLE，剩余退回可用记 RELEASE。 */
+async function finalizeLocked(
+  tx: TransactionClient,
+  h: CreditHold,
+  consumed: number,
+  mode: 'settle' | 'release',
+  reason: string | null,
+  extra: Prisma.CreditHoldUpdateInput = {},
+): Promise<CreditHold> {
+  if (consumed > h.amount) throw invalid('消耗不能超过冻结金额');
+  const remainder = h.amount - consumed;
+  await tx.creditAccount.update({
+    where: { userId: h.userId },
+    data: { held: { decrement: h.amount }, available: { increment: remainder } },
+  });
+  const base = { userId: h.userId, holdId: h.id, jobId: h.jobId, runId: h.runId, reason };
+  if (consumed > 0) {
+    await tx.creditLedger.create({
+      data: {
+        ...base,
+        businessKey: `settle:${h.id}`,
+        type: 'SETTLE',
+        deltaAvailable: 0,
+        deltaHeld: -consumed,
+      },
+    });
+  }
+  if (remainder > 0) {
+    await tx.creditLedger.create({
+      data: {
+        ...base,
+        businessKey: `release:${h.id}`,
+        type: 'RELEASE',
+        deltaAvailable: remainder,
+        deltaHeld: -remainder,
+      },
+    });
+  }
+  const status = mode === 'settle' && consumed > 0 ? 'SETTLED' : 'RELEASED';
+  return tx.creditHold.update({
+    where: { id: h.id },
+    data: { status, consumed, releaseReason: reason, finalizedAt: new Date(), ...extra },
+  });
+}
+
 async function finalize(
   db: Db,
   holdId: string,
@@ -142,47 +203,9 @@ async function finalize(
 ): Promise<CreditHold> {
   requireInt(consumed, 0, '消耗');
   return inTransaction(db, async (tx) => {
-    // 行锁：同一冻结的并发结算/释放串行化，终态只能到达一次（REQ-003.03）
-    const locked = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM credit_holds WHERE id = ${holdId}::uuid FOR UPDATE`;
-    if (locked.length === 0) throw new CreditsError('HOLD_NOT_FOUND', '冻结记录不存在');
-    const h = await tx.creditHold.findUniqueOrThrow({ where: { id: holdId } });
+    const h = await lockHold(tx, holdId);
     if (h.status !== 'HELD') return h;
-    if (consumed > h.amount) throw invalid('消耗不能超过冻结金额');
-
-    const remainder = h.amount - consumed;
-    await tx.creditAccount.update({
-      where: { userId: h.userId },
-      data: { held: { decrement: h.amount }, available: { increment: remainder } },
-    });
-    const base = { userId: h.userId, holdId: h.id, jobId: h.jobId, runId: h.runId, reason };
-    if (consumed > 0) {
-      await tx.creditLedger.create({
-        data: {
-          ...base,
-          businessKey: `settle:${h.id}`,
-          type: 'SETTLE',
-          deltaAvailable: 0,
-          deltaHeld: -consumed,
-        },
-      });
-    }
-    if (remainder > 0) {
-      await tx.creditLedger.create({
-        data: {
-          ...base,
-          businessKey: `release:${h.id}`,
-          type: 'RELEASE',
-          deltaAvailable: remainder,
-          deltaHeld: -remainder,
-        },
-      });
-    }
-    const status = mode === 'settle' && consumed > 0 ? 'SETTLED' : 'RELEASED';
-    return tx.creditHold.update({
-      where: { id: h.id },
-      data: { status, consumed, releaseReason: reason, finalizedAt: new Date() },
-    });
+    return finalizeLocked(tx, h, consumed, mode, reason);
   });
 }
 
@@ -200,6 +223,73 @@ export async function release(
   opts: { consumed?: number; reason: FinalizeReason },
 ): Promise<CreditHold> {
   return finalize(db, holdId, opts.consumed ?? 0, 'release', opts.reason);
+}
+
+export interface SettleItem {
+  /** 已交付且被保留的报价项（13 quote_items.id） */
+  quoteItemId: string;
+  /** 该项的服务费（报价快照中的金额） */
+  amount: number;
+}
+
+export interface SettleItemsInput {
+  items: SettleItem[];
+  /** 已交付项对应的平台费（按报价快照的费率规则计算） */
+  platformFee: number;
+  /** 结算业务键：重复调用返回首次结果 */
+  businessKey: string;
+}
+
+export interface SettleItemsResult {
+  hold: CreditHold;
+  /** false 表示同一业务键已结算过，本次未变更余额。 */
+  applied: boolean;
+}
+
+/**
+ * 按报价项部分结算（11 REQ-003）：消费 = 已交付项服务费之和 + 对应平台费，其余释放。
+ * 同一冻结只最终处理一次：同一业务键重复调用返回首次结果；冻结已被其他结算或释放处理时返回 HOLD_FINALIZED。
+ * 没有交付项时消费为 0，冻结全部释放（状态 RELEASED）。技术重试不会产生额外费用。
+ */
+export async function settleItems(
+  db: Db,
+  holdId: string,
+  input: SettleItemsInput,
+): Promise<SettleItemsResult> {
+  const { items, platformFee, businessKey } = input;
+  if (!businessKey) throw invalid('业务键不能为空');
+  requireInt(platformFee, 0, '平台费');
+  const seen = new Set<string>();
+  const normalized = items.map((i) => {
+    requireInt(i.amount, 0, '服务费');
+    // 规范化后去重：大小写不同的同一报价项不能重复计费
+    const quoteItemId = canonicalUuid(i.quoteItemId, '报价项 ID');
+    if (seen.has(quoteItemId)) throw invalid('报价项不能重复');
+    seen.add(quoteItemId);
+    return { quoteItemId, amount: i.amount };
+  });
+  const serviceTotal = normalized.reduce((s, i) => s + i.amount, 0);
+  if (serviceTotal === 0 && platformFee > 0) throw invalid('没有收费的交付项时不能收取平台费');
+  const consumed = serviceTotal + platformFee;
+  requireInt(consumed, 0, '消耗');
+  return inTransaction(db, async (tx) => {
+    const h = await lockHold(tx, holdId);
+    if (h.status !== 'HELD') {
+      if (h.settlementKey === businessKey) return { hold: h, applied: false };
+      throw new CreditsError('HOLD_FINALIZED', '冻结已结算或释放，不能再次处理');
+    }
+    const other = await tx.creditHold.findUnique({
+      where: { settlementKey: businessKey },
+      select: { id: true },
+    });
+    if (other) throw new CreditsError('IDEMPOTENCY_CONFLICT', '业务键已被其他冻结的结算使用');
+    const hold = await finalizeLocked(tx, h, consumed, 'settle', null, {
+      settlementKey: businessKey,
+      settlementItems: normalized,
+      platformFee,
+    });
+    return { hold, applied: true };
+  });
 }
 
 // ───────────── 调整 / 冲正 ─────────────

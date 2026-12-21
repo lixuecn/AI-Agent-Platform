@@ -50,6 +50,9 @@ const CREDITS_ERROR_MAP: Record<CreditsError['code'], ErrorCode> = {
   IDEMPOTENCY_CONFLICT: ErrorCode.CONFLICT,
   NOT_REVERSIBLE: ErrorCode.CONFLICT,
   PRICE_NOT_CONFIGURED: ErrorCode.PRICE_NOT_CONFIGURED,
+  HOLD_FINALIZED: ErrorCode.CONFLICT,
+  AGENT_VERSION_NOT_FOUND: ErrorCode.NOT_FOUND,
+  REWARD_NOT_FOUND: ErrorCode.NOT_FOUND,
 };
 
 function mapCreditsError(err: CreditsError): { code: ErrorCode; status: number } {

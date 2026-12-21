@@ -62,6 +62,8 @@ export const DATA_POLICY_LABELS: Record<(typeof DATA_POLICIES)[number], string> 
 /** 平台上限（待确认项 1 的假设值）。 */
 export const AGENT_LIMITS = {
   maxConcurrency: 20,
+  /** 固定报价上限（11 REQ-001；价格版本与数据库约束同样以此为准，运营字典接入前为常量） */
+  maxPriceCredits: 100_000,
   syncTimeoutSeconds: 120,
   asyncTimeoutSeconds: 600,
   maxCapabilities: 5,
@@ -579,7 +581,12 @@ function draftFields(allowInsecure: boolean) {
     inputSchema: jsonSchemaField,
     outputSchema: jsonSchemaField,
     priceMode: z.enum(PRICE_MODES, '请选择报价方式'),
-    priceCredits: z.number().int('积分必须是整数').min(0).max(1_000_000).optional(),
+    priceCredits: z
+      .number()
+      .int('积分必须是整数')
+      .min(0)
+      .max(AGENT_LIMITS.maxPriceCredits, `不能超过 ${AGENT_LIMITS.maxPriceCredits}`)
+      .optional(),
     maxConcurrency: z
       .number()
       .int('必须是整数')

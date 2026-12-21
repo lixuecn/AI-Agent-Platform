@@ -65,7 +65,7 @@ export const DEVELOPER_LINKS: (NavItem & { desc: string; ready: boolean })[] = [
     desc: '查看服务被使用获得的积分奖励',
     auth: true,
     roles: DEVELOPER_ONLY,
-    ready: false,
+    ready: true,
   },
   {
     path: '/docs/agent-protocol',
@@ -81,6 +81,8 @@ export const DEVELOPER_AGENT_ROUTES = {
   register: '/developer/agents/register',
   settings: '/developer/agents/:id/settings',
   monitor: '/developer/agents/:id/monitor',
+  /** 11：贡献奖励 */
+  rewards: '/developer/rewards',
 } as const;
 
 export const PLACEHOLDER_ROUTES: NavItem[] = [

@@ -17,7 +17,7 @@ export interface DateRange {
   to?: string;
 }
 
-function qs(params: Record<string, string | number | undefined>): string {
+export function qs(params: Record<string, string | number | undefined>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params))
     if (v !== undefined && v !== '') sp.set(k, String(v));
@@ -40,7 +40,7 @@ export function useCreditAccount() {
  * 翻页/筛选时沿用上一份数据避免闪烁，但只限同一用户：缓存键带用户 ID，
  * 换账号登录时绝不展示上一个用户的流水与用量。
  */
-function sameUserPlaceholder<T>(userId: string | undefined) {
+export function sameUserPlaceholder<T>(userId: string | undefined) {
   return (prev: T | undefined, prevQuery: Query<T, Error, T, readonly unknown[]> | undefined) =>
     prevQuery && prevQuery.queryKey[2] === userId ? prev : undefined;
 }

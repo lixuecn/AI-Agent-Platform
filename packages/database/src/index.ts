@@ -7,3 +7,5 @@ export * as credits from './repositories/credits';
 export * as usage from './repositories/usage';
 export * as registry from './repositories/registry';
 export * as credentials from './repositories/credentials';
+export * as pricing from './repositories/pricing';
+export * as rewards from './repositories/rewards';

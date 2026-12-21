@@ -13,7 +13,7 @@ import {
   type PublishBlocker,
   type PublishCheckItem,
 } from '@agent-studio/contracts';
-import type { Prisma } from '@agent-studio/database';
+import { pricing as pricingRepo, type Prisma } from '@agent-studio/database';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { assertAccessible } from '../auth/ownership.js';
@@ -529,6 +529,13 @@ export class RegistryService {
         where: { agentId: id, status: 'ACTIVE' },
         data: { status: 'SUPERSEDED' },
       });
+      // 11：价格版本随 Agent 版本冻结（触发器校验与版本报价一致）
+      const pricing = await pricingRepo.createPriceVersion(tx, {
+        agentId: id,
+        version: nextVersion,
+        mode: pricingRepo.priceModeOf(d.priceMode),
+        credits: d.priceMode === 'fixed' ? d.priceCredits! : 0,
+      });
       const version = await tx.agentVersion.create({
         data: {
           agentId: id,
@@ -539,8 +546,7 @@ export class RegistryService {
           visibility: toVisibility(d.visibility),
           priceMode: d.priceMode,
           priceCredits: d.priceMode === 'fixed' ? d.priceCredits! : 0,
-          // 11 价格版本接入前为空
-          priceVersionId: null,
+          priceVersionId: pricing.id,
           limits: { maxConcurrency: d.maxConcurrency, timeoutSeconds: d.timeoutSeconds },
           dataPolicy: d.dataPolicy,
           credentialRef,

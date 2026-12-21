@@ -8,7 +8,10 @@ export type CreditsErrorCode =
   | 'IDEMPOTENCY_CONFLICT'
   | 'ADJUST_LIMIT_EXCEEDED'
   | 'NOT_REVERSIBLE'
-  | 'PRICE_NOT_CONFIGURED';
+  | 'PRICE_NOT_CONFIGURED'
+  | 'HOLD_FINALIZED'
+  | 'AGENT_VERSION_NOT_FOUND'
+  | 'REWARD_NOT_FOUND';
 
 export class CreditsError extends Error {
   constructor(

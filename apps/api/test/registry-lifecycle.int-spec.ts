@@ -142,9 +142,11 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     const prisma = prismaOf(app);
     const v = await prisma.agentVersion.findFirstOrThrow({
       where: { agentId: agent.id },
-      include: { endpoint: true, capabilities: true },
+      include: { endpoint: true, capabilities: true, pricing: true },
     });
-    expect(v).toMatchObject({ priceMode: 'fixed', priceCredits: 100, priceVersionId: null });
+    expect(v).toMatchObject({ priceMode: 'fixed', priceCredits: 100 });
+    // 11：价格版本随版本冻结
+    expect(v.pricing).toMatchObject({ agentId: agent.id, version: 1, mode: 'FIXED', credits: 100 });
     expect(v.endpoint).toMatchObject({
       host: 'agent.example.com',
       statusUrlTemplate: COMPLETE_DRAFT.statusUrlTemplate,
