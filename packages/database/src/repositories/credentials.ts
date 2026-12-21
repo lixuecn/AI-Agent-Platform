@@ -334,6 +334,28 @@ export async function resolveForInvocation(
     where: { id: credentialRef },
     include: { versions: { where: { destroyedAt: null, host } } },
   });
+  return decryptLive(wrapper, credential);
+}
+
+type CredentialWithLive = {
+  id: string;
+  authType: string;
+  status: 'ACTIVE' | 'REVOKED';
+  versions: {
+    version: number;
+    host: string;
+    keyVersion: number;
+    ciphertext: Uint8Array | null;
+    iv: Uint8Array | null;
+    authTag: Uint8Array | null;
+    wrappedKey: Uint8Array | null;
+  }[];
+};
+
+function decryptLive(
+  wrapper: KeyWrapper,
+  credential: CredentialWithLive | null,
+): { authType: string; secret: SecretValue } {
   if (!credential) throw new CredentialUnavailableError('MISSING');
   if (credential.status !== 'ACTIVE') throw new CredentialUnavailableError('REVOKED');
   const live = credential.versions[0];
@@ -358,4 +380,36 @@ export async function resolveForInvocation(
   } finally {
     dataKey.fill(0);
   }
+}
+
+/**
+ * 接口测试（09 REQ-004）使用：草稿尚无发布版本，按 Agent 与草稿执行地址的主机解密。
+ * 只有凭据授权给该主机时才能解密；返回值不得写入日志、测试记录或数据库其他表。
+ */
+export async function resolveForHost(
+  db: Db,
+  wrapper: KeyWrapper,
+  agentId: string,
+  host: string,
+): Promise<{ authType: string; secret: SecretValue; credentialId: string; version: number }> {
+  const credential = await db.agentCredential.findUnique({
+    where: { agentId },
+    include: { versions: { where: { destroyedAt: null, host } } },
+  });
+  const out = decryptLive(wrapper, credential);
+  return { ...out, credentialId: credential!.id, version: credential!.versions[0]!.version };
+}
+
+/** 该主机当前可用的凭据版本（09：接口测试记录与之比对，凭据替换或撤销后要求重新测试）。 */
+export async function liveCredentialVersion(
+  db: Db,
+  agentId: string,
+  host: string,
+): Promise<{ credentialId: string; version: number } | null> {
+  const c = await db.agentCredential.findUnique({
+    where: { agentId },
+    include: { versions: { where: { destroyedAt: null, host }, select: { version: true } } },
+  });
+  if (c?.status !== 'ACTIVE' || !c.versions[0]) return null;
+  return { credentialId: c.id, version: c.versions[0].version };
 }

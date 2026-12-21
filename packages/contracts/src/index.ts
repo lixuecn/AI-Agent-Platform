@@ -12,3 +12,4 @@ export * from './provider-contract';
 export * from './developers';
 export * from './registry';
 export * from './verification';
+export * from './agent-test';

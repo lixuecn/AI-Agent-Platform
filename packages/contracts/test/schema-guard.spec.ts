@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createAgentDraftSchemas, validateRestrictedJsonSchema } from '../src/registry';
+import {
+  createAgentDraftSchemas,
+  patternSafetyIssue,
+  validateRestrictedJsonSchema,
+} from '../src/registry';
 
 const v = validateRestrictedJsonSchema;
 const nest = (depth: number): Record<string, unknown> =>
@@ -73,6 +77,41 @@ describe('07 REQ-002.03 受限 JSON Schema', () => {
       'properties.d.anyOf',
       'properties.e',
     ]);
+  });
+
+  it('09 CR：可能灾难性回溯的 pattern 被拒绝，常见安全写法通过', () => {
+    for (const ok of [
+      '^[^<>]*$',
+      '^[a-z0-9_-]{3,32}$',
+      '^\\d{4}-\\d{2}-\\d{2}$',
+      '^(?:https?)://[^\\s]+$',
+      '^[a-z]+@[a-z]+\\.[a-z]+$',
+      '^(ab){2}$',
+      '^(?<year>\\d{4})$',
+      '^(a|b)?c$',
+      '^([0-9]{2}-){2}[0-9]{4}$',
+      '^[A-Z]{2}(-[0-9]{3}){1,3}$',
+    ])
+      expect([ok, patternSafetyIssue(ok)]).toEqual([ok, null]);
+    for (const bad of [
+      '^(a+)+$',
+      '^(a|aa)*$',
+      '^(\\w+\\s?)*$',
+      '^(.*a){2,}$',
+      '(a)\\1',
+      '(?<n>a)\\k<n>',
+      '^(?=a)a$',
+      '^(?<!a)b$',
+      '^a*a*a*a*$',
+      '^([a-z]{1,5})+$',
+      '^(a|a){30}b$',
+    ])
+      expect([bad, patternSafetyIssue(bad)]).not.toEqual([bad, null]);
+    expect(
+      v({ type: 'object', properties: { a: { type: 'string', pattern: '^(a+)+$' } } }).map(
+        (i) => i.path,
+      ),
+    ).toEqual(['properties.a.pattern']);
   });
 
   it('草稿保存时 Schema 问题映射到 inputSchema.* 字段路径', () => {

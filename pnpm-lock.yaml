@@ -44,6 +44,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@agent-studio/agent-gateway':
+        specifier: workspace:*
+        version: link:../../packages/agent-gateway
       '@agent-studio/agent-runtime':
         specifier: workspace:*
         version: link:../../packages/agent-runtime
@@ -245,6 +248,28 @@ importers:
       tsx:
         specifier: ^4.23.16
         version: 4.23.16
+
+  packages/agent-gateway:
+    dependencies:
+      '@agent-studio/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agent-studio/tools':
+        specifier: workspace:*
+        version: link:../tools
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      file-type:
+        specifier: ^22.4.0
+        version: 22.4.0
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
 
   packages/agent-runtime:
     dependencies:

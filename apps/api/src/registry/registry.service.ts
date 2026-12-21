@@ -356,11 +356,12 @@ export class RegistryService {
 
     if (!host || !(await this.prerequisites.credentialRef(row.id, host))) add('CREDENTIAL_MISSING');
 
-    const test = await this.prerequisites.latestInterfaceTest(row.id);
+    const test = await this.prerequisites.latestInterfaceTest(row.id, host, db);
     if (!test) add('INTERFACE_TEST_MISSING');
     else if (!test.passed) add('INTERFACE_TEST_FAILED');
     else if (Date.now() - test.at.getTime() > INTERFACE_TEST_TTL_MS) add('INTERFACE_TEST_EXPIRED');
     else if (test.draftRevision !== row.draftRevision) add('INTERFACE_TEST_OUTDATED');
+    else if (!test.credentialCurrent) add('INTERFACE_TEST_CREDENTIAL_CHANGED');
     return items;
   }
 
@@ -495,6 +496,10 @@ export class RegistryService {
       // 在发布事务内锁定凭据行，并发撤销会等待发布完成后再销毁，随后版本的可执行判定即失效
       const credentialRef = await this.prerequisites.credentialRef(id, host, tx);
       if (!credentialRef) throw conflict('服务访问凭据未配置或已失效，不能发布');
+      // 09：审核期间凭据可能被替换，发布前复核最近一次契约测试（不重新计算 24 小时时效，避免审核排队导致失效）
+      const test = await this.prerequisites.latestInterfaceTest(id, host, tx);
+      if (!test?.passed || test.draftRevision !== row.draftRevision || !test.credentialCurrent)
+        throw conflict('服务凭据或草稿在接口测试后已变更，请开发者重新测试后再提交');
       const unknown = await this.unknownCapabilities(parsed.data.capabilityIds, tx);
       if (unknown.length > 0) throw conflict(`能力不存在或已停用：${unknown.join('、')}`);
       const d = parsed.data;

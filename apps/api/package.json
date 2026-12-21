@@ -14,6 +14,7 @@
     "admin:create": "tsc -p tsconfig.build.json && node --env-file-if-exists=../../.env dist/cli/create-admin.js"
   },
   "dependencies": {
+    "@agent-studio/agent-gateway": "workspace:*",
     "@agent-studio/agent-runtime": "workspace:*",
     "@agent-studio/contracts": "workspace:*",
     "@agent-studio/database": "workspace:*",

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { Resolver } from 'node:dns/promises';
-import { type HostLookup, safeHttpsGet } from '@agent-studio/tools';
+import { OutboundError, type SafeHttpClient } from '@agent-studio/agent-gateway';
 
 /** 探测失败（找不到记录、文件不可取、地址不安全等）；message 可直接展示给开发者。 */
 export class ProbeError extends Error {
@@ -30,34 +30,12 @@ const NO_RECORD = new Set(['ENOTFOUND', 'ENODATA', 'ENOTIMP', 'NXDOMAIN']);
 
 export interface SystemProbeOptions {
   resolveTxt?: (name: string) => Promise<string[][]>;
-  /** 出站 GET；默认使用 04 的 SSRF 防护客户端（只允许 https、公网地址、连接绑定已校验 IP、不跟随重定向）。 */
-  get?: (url: string, signal: AbortSignal) => Promise<Response>;
-  /** 仅测试：替换 DNS 解析，验证私网地址被拒绝。 */
-  lookup?: HostLookup;
-}
-
-async function readLimited(res: Response, max: number): Promise<string> {
-  const declared = Number(res.headers.get('content-length') ?? '0');
-  if (declared > max) throw new ProbeError('挑战文件过大');
-  if (!res.body) return '';
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel();
-      throw new ProbeError('挑战文件过大');
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
+  /** 09 受控出站客户端（与网关共用）：公网地址、连接绑定已校验 IP、不跟随重定向、响应限额。 */
+  client: SafeHttpClient;
 }
 
 export class SystemOwnershipProbe extends OwnershipProbe {
-  constructor(private readonly opts: SystemProbeOptions = {}) {
+  constructor(private readonly opts: SystemProbeOptions) {
     super();
   }
 
@@ -75,30 +53,26 @@ export class SystemOwnershipProbe extends OwnershipProbe {
   }
 
   async challengeFile(url: string): Promise<string> {
-    const signal = AbortSignal.timeout(HTTP_TIMEOUT_MS);
-    let res: Response;
+    let res;
     try {
-      res = this.opts.get
-        ? await this.opts.get(url, signal)
-        : await safeHttpsGet(url, {
-            signal,
-            ...(this.opts.lookup ? { lookup: this.opts.lookup } : {}),
-          });
+      res = await this.opts.client.request({
+        method: 'GET',
+        url,
+        timeoutMs: HTTP_TIMEOUT_MS,
+        maxBytes: CHALLENGE_FILE_MAX_BYTES,
+      });
     } catch (err) {
-      if (err instanceof ProbeError) throw err;
-      if (err instanceof Error && /不安全/.test(err.message))
-        throw new ProbeError('挑战文件地址不安全（只允许解析到公网地址的 https 地址）');
+      if (err instanceof OutboundError) {
+        if (err.code === 'URL_REJECTED' || err.code === 'ADDRESS_REJECTED')
+          throw new ProbeError('挑战文件地址不安全（只允许解析到公网地址的 https 地址）');
+        if (err.code === 'REDIRECT')
+          throw new ProbeError('挑战文件地址发生重定向，平台不跟随重定向');
+        if (err.code === 'RESPONSE_TOO_LARGE') throw new ProbeError('挑战文件过大');
+      }
       throw new ProbeError('无法获取挑战文件');
     }
-    if (res.status >= 300 && res.status < 400) {
-      await res.body?.cancel();
-      throw new ProbeError('挑战文件地址发生重定向，平台不跟随重定向');
-    }
-    if (res.status !== 200) {
-      await res.body?.cancel();
-      throw new ProbeError(`获取挑战文件返回 HTTP ${res.status}`);
-    }
-    return (await readLimited(res, CHALLENGE_FILE_MAX_BYTES)).trim();
+    if (res.status !== 200) throw new ProbeError(`获取挑战文件返回 HTTP ${res.status}`);
+    return res.body.toString('utf8').trim();
   }
 }
 

@@ -29,4 +29,15 @@ describe('07 DES-002 Ajv 离线编译检查', () => {
     expect(schemaCompileIssues({ inputSchema: s, outputSchema: s })).toEqual([]);
     expect(schemaCompileIssues({ inputSchema: s })).toEqual([]);
   });
+
+  it('09 CR：不消耗输入的循环引用被拒绝，正常的树形递归通过', () => {
+    expect(
+      schemaCompileIssues({ inputSchema: { type: 'object', $ref: '#' } })[0]?.message,
+    ).toContain('循环引用');
+    const tree = {
+      type: 'object',
+      properties: { children: { type: 'array', items: { $ref: '#' } } },
+    };
+    expect(schemaCompileIssues({ inputSchema: tree })).toEqual([]);
+  });
 });

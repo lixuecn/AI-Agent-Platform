@@ -9,6 +9,7 @@ import {
   CredentialUnavailableError,
   parseMasterKey,
   putCredential,
+  resolveForHost,
   resolveForInvocation,
   revokeCredential,
   usableCredentialRef,
@@ -400,5 +401,28 @@ describe('08 REQ-003 凭据使用与撤销', () => {
     const { agent } = await makePublishedAgent(prisma, dev.id, { withCredential: false });
     const r = await resolveExecutableVersion(prisma, agent.id);
     expect(!r.ok && r.reason).toBe('CREDENTIAL_REVOKED');
+  });
+});
+
+describe('09 REQ-004 接口测试按主机解密', () => {
+  it('草稿主机有凭据时解密；其他主机 HOST_MISMATCH；撤销后 REVOKED；未配置 MISSING', async () => {
+    const { agent } = await setup();
+    expect((await resolveForHost(prisma, wrapper, agent.id, HOST)).secret.reveal()).toBe(SECRET);
+    await expect(
+      resolveForHost(prisma, wrapper, agent.id, 'other.example.com'),
+    ).rejects.toMatchObject({
+      reason: 'HOST_MISMATCH',
+    });
+    await revokeCredential(prisma, agent.id);
+    await expect(resolveForHost(prisma, wrapper, agent.id, HOST)).rejects.toMatchObject({
+      reason: 'REVOKED',
+    });
+    const dev = await makeDeveloper(prisma);
+    const bare = await prisma.agent.create({
+      data: { developerId: dev.id, name: 'No Cred', draft: {}, draftStatus: 'CLEAN' },
+    });
+    await expect(resolveForHost(prisma, wrapper, bare.id, HOST)).rejects.toMatchObject({
+      reason: 'MISSING',
+    });
   });
 });

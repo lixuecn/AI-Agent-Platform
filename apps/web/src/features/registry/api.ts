@@ -2,10 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import type {
   AgentDetailView,
+  AgentTestRecordView,
   AgentSummaryView,
   CapabilityView,
   CredentialView,
   OwnershipView,
+  RunAgentTestInput,
   VerificationMethod,
 } from '@agent-studio/contracts';
 import { ApiError, api } from '../../lib/api-client';
@@ -185,6 +187,30 @@ export function useRevokeCredential(id: string) {
       api.delete<void>(`/developer/agents/${id}/credentials?expectedRevision=${expectedRevision}`),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'credential', id] });
+      void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
+    },
+  });
+}
+
+/** 接口测试记录（09 REQ-004）：最近 10 次。 */
+export function useAgentTests(id: string) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...REGISTRY_KEY, scope, 'tests', id],
+    queryFn: () => api.get<AgentTestRecordView[]>(`/developer/agents/${id}/tests`),
+    enabled: !!scope,
+  });
+}
+
+/** 运行接口测试：在请求内同步完成（最长约 2 分钟）；完成后刷新记录与提交前置条件。 */
+export function useRunAgentTest(id: string) {
+  const qc = useQueryClient();
+  const scope = useScope();
+  return useMutation({
+    mutationFn: (input: RunAgentTestInput) =>
+      api.post<AgentTestRecordView>(`/developer/agents/${id}/test`, input),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'tests', id] });
       void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
     },
   });

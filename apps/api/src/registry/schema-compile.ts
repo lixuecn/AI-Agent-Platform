@@ -18,7 +18,16 @@ export function schemaCompileIssues(
     const schema = draft[field];
     if (schema === undefined || schema === null) continue;
     try {
-      ajv.compile(schema as object);
+      const fn = ajv.compile(schema as object);
+      // 不消耗输入的循环引用（如根上 $ref:"#"）能编译，但任何输入都会让校验栈溢出（09 CR）
+      for (const probe of [{}, [], '', 0, null, true]) {
+        try {
+          fn(probe);
+        } catch (e) {
+          if (e instanceof RangeError) throw new Error('存在不消耗输入的循环引用', { cause: e });
+          throw e;
+        }
+      }
     } catch (err) {
       issues.push({
         path: field,

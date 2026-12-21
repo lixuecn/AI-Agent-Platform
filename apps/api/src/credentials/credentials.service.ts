@@ -167,6 +167,28 @@ export class CredentialsService {
     return credentials.usableCredentialRef(tx ?? this.db, agentId, host, { lock: !!tx });
   }
 
+  /** 接口测试（09 REQ-004）：按草稿执行地址的主机解密；返回值不得写入日志或测试记录。 */
+  resolveForHost(
+    agentId: string,
+    host: string,
+  ): Promise<{
+    authType: string;
+    secret: credentials.SecretValue;
+    credentialId: string;
+    version: number;
+  }> {
+    return credentials.resolveForHost(this.db, this.requireWrapper(), agentId, host);
+  }
+
+  /** 该主机当前可用的凭据版本；不解密。 */
+  liveCredentialVersion(
+    agentId: string,
+    host: string,
+    tx?: TransactionClient,
+  ): Promise<{ credentialId: string; version: number } | null> {
+    return credentials.liveCredentialVersion(tx ?? this.db, agentId, host);
+  }
+
   /** 网关（09）在调用瞬间解密；返回值不得写入日志、事件、队列载荷或数据库。 */
   resolveForInvocation(
     credentialRef: string,

@@ -51,7 +51,7 @@ export interface PortState {
   /** 归属验证状态；函数形式按主机名返回。默认 VERIFIED。 */
   ownership: OwnershipState | ((host: string) => OwnershipState);
   credential: boolean;
-  test: { passed: boolean; at: Date; draftRevision: number } | null;
+  test: { passed: boolean; at: Date; draftRevision: number; credentialCurrent?: boolean } | null;
 }
 
 /**
@@ -103,9 +103,14 @@ export function stubPrerequisites(
     return c.id;
   });
   vi.spyOn(ports, 'latestInterfaceTest').mockImplementation(async (agentId) => {
-    if (full.test !== 'current') return full.test;
+    if (full.test !== 'current') return full.test && { credentialCurrent: true, ...full.test };
     const a = await prismaOf(app).agent.findUniqueOrThrow({ where: { id: agentId } });
-    return { passed: true, at: new Date(), draftRevision: a.draftRevision };
+    return {
+      passed: true,
+      at: new Date(),
+      draftRevision: a.draftRevision,
+      credentialCurrent: true,
+    };
   });
   return full;
 }

@@ -171,6 +171,80 @@ const NUMBER_KEYWORDS = new Set([
   'multipleOf',
 ]);
 const PATTERN_MAX_LENGTH = 256;
+const PATTERN_MAX_UNBOUNDED = 3;
+
+/**
+ * Schema pattern 的回溯安全检查（09 CR：开发者正则在平台进程内执行）。规则：
+ * 不允许反向引用与环视；被可变次数重复（*、+、{n,}、{n,m} 且 m>n）的分组内不得再含可变量词或分支；
+ * 固定次数 {n} 不算可变；无上限量词至多 3 个。07 注册校验与 09 运行时编译共用此规则；
+ * 剩余的多项式回溯由 09 运行时的执行时限兜底。通过返回 null。
+ */
+export function patternSafetyIssue(pattern: string): string | null {
+  const frames: { quantified: boolean; alternation: boolean }[] = [
+    { quantified: false, alternation: false },
+  ];
+  let unbounded = 0;
+  // 读取 i 处的量词：返回 [长度, 是否可变次数, 是否无上限]；不是量词返回 null
+  const quantifierAt = (i: number): [number, boolean, boolean] | null => {
+    const c = pattern[i];
+    let q: [number, boolean, boolean];
+    if (c === '*' || c === '+') q = [1, true, true];
+    else if (c === '?') q = [1, true, false];
+    else if (c === '{') {
+      const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
+      if (!m) return null;
+      const min = Number(m[1]);
+      const max = m[2] === undefined ? min : m[3] === '' ? Infinity : Number(m[3]);
+      q = [m[0].length, max > min, max === Infinity];
+    } else return null;
+    if (pattern[i + q[0]] === '?') q[0] += 1; // 惰性量词
+    return q;
+  };
+  const noteQuantifier = (i: number): number => {
+    const q = quantifierAt(i);
+    if (!q) return 0;
+    if (q[1]) frames[frames.length - 1]!.quantified = true;
+    if (q[2]) unbounded += 1;
+    return q[0];
+  };
+  for (let i = 0; i < pattern.length; i += 1) {
+    const c = pattern[i]!;
+    if (c === '\\') {
+      const n = pattern[i + 1] ?? '';
+      if (/[1-9]/.test(n) || (n === 'k' && pattern[i + 2] === '<'))
+        return 'pattern 不能使用反向引用';
+      i += 1;
+      i += noteQuantifier(i + 1);
+    } else if (c === '[') {
+      let j = i + 1;
+      while (j < pattern.length && pattern[j] !== ']') j += pattern[j] === '\\' ? 2 : 1;
+      i = j;
+      i += noteQuantifier(i + 1);
+    } else if (c === '(') {
+      if (/^\(\?(=|!|<=|<!)/.test(pattern.slice(i))) return 'pattern 不能使用环视断言';
+      frames.push({ quantified: false, alternation: false });
+    } else if (c === ')') {
+      const inner = frames.pop();
+      if (!inner || frames.length === 0) return 'pattern 括号不匹配';
+      const q = quantifierAt(i + 1);
+      // 被重复的分组（? 只有 0/1 次，不会叠加回溯）；内部只有固定次数量词时不危险
+      const repeats = !!q && pattern[i + 1] !== '?';
+      if (repeats && (inner.quantified || inner.alternation))
+        return 'pattern 中被重复的分组不能再包含可变量词或分支（可能导致灾难性回溯）';
+      const parent = frames[frames.length - 1]!;
+      parent.quantified ||= inner.quantified || !!q?.[1];
+      parent.alternation ||= inner.alternation;
+      if (q) {
+        if (q[2]) unbounded += 1;
+        i += q[0];
+      }
+    } else if (c === '|') frames[frames.length - 1]!.alternation = true;
+    else i += noteQuantifier(i + 1);
+    if (unbounded > PATTERN_MAX_UNBOUNDED)
+      return `pattern 至多包含 ${PATTERN_MAX_UNBOUNDED} 个无上限量词（*、+、{n,}）`;
+  }
+  return null;
+}
 /** 唯一支持的方言（服务端用 Ajv 2020-12 编译）。 */
 export const SUPPORTED_SCHEMA_DIALECT = 'https://json-schema.org/draft/2020-12/schema';
 
@@ -295,6 +369,8 @@ export function validateRestrictedJsonSchema(schema: unknown): SchemaIssue[] {
         } else {
           try {
             new RegExp(value, 'u');
+            const unsafe = patternSafetyIssue(value);
+            if (unsafe) issues.push({ path: at, message: unsafe });
           } catch {
             issues.push({ path: at, message: 'pattern 不是合法的正则表达式' });
           }
@@ -642,6 +718,7 @@ export const PUBLISH_BLOCKERS = [
   'INTERFACE_TEST_FAILED',
   'INTERFACE_TEST_EXPIRED',
   'INTERFACE_TEST_OUTDATED',
+  'INTERFACE_TEST_CREDENTIAL_CHANGED',
   'DEVELOPER_INACTIVE',
 ] as const;
 export type PublishBlocker = (typeof PUBLISH_BLOCKERS)[number];
@@ -654,6 +731,7 @@ export const PUBLISH_BLOCKER_LABELS: Record<PublishBlocker, string> = {
   INTERFACE_TEST_FAILED: '最近一次接口测试未通过',
   INTERFACE_TEST_EXPIRED: '接口测试已超过 24 小时，请重新测试',
   INTERFACE_TEST_OUTDATED: '草稿在接口测试后有修改，请重新测试',
+  INTERFACE_TEST_CREDENTIAL_CHANGED: '服务凭据在接口测试后已更换或撤销，请重新测试',
   DEVELOPER_INACTIVE: '开发者身份无效',
 };
 

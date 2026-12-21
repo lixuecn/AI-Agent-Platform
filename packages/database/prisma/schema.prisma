@@ -362,6 +362,7 @@ model Agent {
   currentVersion AgentVersion?    @relation("AgentCurrentVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
   versions       AgentVersion[]   @relation("AgentVersions")
   credential     AgentCredential?
+  testRecords    AgentTestRecord[]
 
   @@index([developerId, updatedAt])
   @@index([status, visibility])
@@ -524,4 +525,38 @@ model AgentCredentialVersion {
 
   @@unique([credentialId, version])
   @@map("agent_credential_versions")
+}
+
+enum AgentTestMode {
+  CONTRACT
+  SAMPLE
+}
+
+/// 开发者接口测试记录（09 REQ-004）：逐项结果与脱敏摘要；07 提交审核读取最近一次 CONTRACT 记录。
+model AgentTestRecord {
+  id              String        @id @default(uuid()) @db.Uuid
+  agentId         String        @map("agent_id") @db.Uuid
+  /// 测试时的草稿版本：之后草稿再修改，结果视为过期
+  draftRevision   Int           @map("draft_revision")
+  mode            AgentTestMode
+  passed          Boolean
+  /// 服务返回结果是否标注为模拟（mock）；未拿到结果时为空
+  simulated       Boolean?
+  durationMs      Int           @map("duration_ms")
+  items           Json
+  requestSummary  Json?         @map("request_summary")
+  responseSummary Json?         @map("response_summary")
+  /// 测试实际使用的凭据与版本：之后凭据替换或撤销，结果不再满足发布前置条件
+  credentialId      String?     @map("credential_id") @db.Uuid
+  credentialVersion Int?        @map("credential_version")
+  createdById     String        @map("created_by_id") @db.Uuid
+  /// 测试开始（取得并发锁）的时间：判定“最近一次”与拒绝过期写入都以它为准
+  startedAt       DateTime      @default(now()) @map("started_at") @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId, mode, createdAt])
+  @@index([agentId, startedAt])
+  @@map("agent_test_records")
 }

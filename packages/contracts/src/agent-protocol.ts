@@ -181,6 +181,7 @@ export const {
 } = agentProtocolSchemas;
 
 export type ProtocolArtifact = z.infer<typeof protocolArtifactSchema>;
+export type ProtocolAttachment = z.infer<typeof protocolAttachmentSchema>;
 export type ProtocolOutput = z.infer<typeof protocolOutputSchema>;
 export type ProtocolError = z.infer<typeof protocolErrorSchema>;
 export type InvocationRequest = z.infer<typeof invocationRequestSchema>;

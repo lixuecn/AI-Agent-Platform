@@ -30,6 +30,7 @@ import { AgentStatusTag, DraftStatusTag, HealthTag } from '../../../features/reg
 import { ApiError } from '../../../lib/api-client';
 import { usePageTitle } from '../../../lib/use-page-title';
 import { AccessPanel } from './AccessPanel';
+import { TestPanel } from './TestPanel';
 import {
   AgentDraftForm,
   applyDraftErrors,
@@ -348,6 +349,11 @@ export function AgentSettings() {
             key: 'access',
             label: '接入',
             children: <AccessPanel agent={a} />,
+          },
+          {
+            key: 'test',
+            label: '测试',
+            children: <TestPanel agent={a} />,
           },
           {
             key: 'publish',

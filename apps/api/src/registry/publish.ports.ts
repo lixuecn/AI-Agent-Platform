@@ -6,6 +6,8 @@ export interface InterfaceTestResult {
   at: Date;
   /** 测试时的草稿版本：草稿之后再修改，测试结果视为过期。 */
   draftRevision: number;
+  /** 测试使用的凭据版本仍是该主机当前可用的版本（替换或撤销后为 false）。 */
+  credentialCurrent: boolean;
 }
 
 /** 归属验证状态：VERIFIED 为 180 天有效期内；EXPIRED 为验证过但已超期；NONE 为未验证。 */
@@ -39,7 +41,11 @@ export class PublishPrerequisites {
   }
 
   /** 09：最近一次接口测试结果；从未测试返回 null。 */
-  async latestInterfaceTest(_agentId: string): Promise<InterfaceTestResult | null> {
+  async latestInterfaceTest(
+    _agentId: string,
+    _host: string | null,
+    _tx?: TransactionClient,
+  ): Promise<InterfaceTestResult | null> {
     return null;
   }
 }
