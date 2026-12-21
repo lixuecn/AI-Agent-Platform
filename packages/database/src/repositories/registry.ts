@@ -16,7 +16,21 @@ export async function seedCapabilities(db: Db): Promise<void> {
   });
 }
 
-export type HealthState = 'UNKNOWN' | 'ONLINE' | 'DEGRADED' | 'OFFLINE';
+/** PRD §4.4 Health（10 维护）。 */
+export type HealthState = 'UNKNOWN' | 'HEALTHY' | 'DEGRADED' | 'OFFLINE';
+
+/**
+ * 当前健康状态（10 DES-001）。从未探测过视为 UNKNOWN；状态属于旧版本时（刚发布新版本、尚未探测）
+ * 同样视为 UNKNOWN，旧版本的 OFFLINE 不会挡住新版本。
+ */
+export async function healthStateOf(db: Db, agentId: string): Promise<HealthState> {
+  const s = await db.agentHealthState.findUnique({
+    where: { agentId },
+    select: { status: true, agentVersionId: true, agent: { select: { currentVersionId: true } } },
+  });
+  if (!s || s.agentVersionId !== s.agent.currentVersionId) return 'UNKNOWN';
+  return s.status;
+}
 
 export interface ExecutableVersion {
   agentId: string;
@@ -35,7 +49,7 @@ export interface ResolveOptions {
   version?: number;
   /** 访问者用户 ID：私有 Agent 只对所有者可见。 */
   viewerId?: string | null;
-  /** 健康状态（10 提供）；未接入时视为 UNKNOWN（可用）。 */
+  /** 健康状态来源；默认读取 10 维护的 agent_health_states（OFFLINE 不可执行）。 */
   healthOf?: (agentId: string) => Promise<HealthState>;
 }
 
@@ -91,7 +105,7 @@ export async function resolveExecutableVersion(
         })
       : null;
   if (!credential) return { ok: false, reason: 'CREDENTIAL_REVOKED' };
-  const health = opts.healthOf ? await opts.healthOf(agentId) : 'UNKNOWN';
+  const health = opts.healthOf ? await opts.healthOf(agentId) : await healthStateOf(db, agentId);
   if (health === 'OFFLINE') return { ok: false, reason: 'OFFLINE' };
   return { ok: true, value: { agentId, developerId: agent.developerId, version } };
 }

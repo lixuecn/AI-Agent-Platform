@@ -9,6 +9,7 @@ import {
   PLACEHOLDER_ROUTES,
 } from './navigation';
 import { AgentList } from './pages/developer/agents/AgentList';
+import { AgentMonitor } from './pages/developer/agents/AgentMonitor';
 import { AgentSettings } from './pages/developer/agents/AgentSettings';
 import { RegisterAgent } from './pages/developer/agents/RegisterAgent';
 import { DeveloperCenter } from './pages/developer/DeveloperCenter';
@@ -46,6 +47,7 @@ export const routes: RouteObject[] = [
         { path: DEVELOPER_AGENT_ROUTES.list, page: <AgentList /> },
         { path: DEVELOPER_AGENT_ROUTES.register, page: <RegisterAgent /> },
         { path: DEVELOPER_AGENT_ROUTES.settings, page: <AgentSettings /> },
+        { path: DEVELOPER_AGENT_ROUTES.monitor, page: <AgentMonitor /> },
       ].map((r) => ({ path: r.path, element: guard({ roles: ['DEVELOPER'] }, r.page) })),
       ...LEGACY_REDIRECTS.map((r) => ({ path: r.path, element: <Navigate to={r.to} replace /> })),
       ...PLACEHOLDER_ROUTES.map((r) => ({

@@ -241,14 +241,12 @@ describe('09 REQ-004 开发者接口测试（API）', () => {
       .post(`${url}/publish`)
       .send({ draftRevision: detail.draftRevision });
     expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
-    const replaced = await dev
-      .post(`${url}/credentials`)
-      .send({
-        authType: 'bearer',
-        secret: `${TOKEN}-wrong`,
-        expectedRevision: 1,
-        expectedHost: HOST,
-      });
+    const replaced = await dev.post(`${url}/credentials`).send({
+      authType: 'bearer',
+      secret: `${TOKEN}-wrong`,
+      expectedRevision: 1,
+      expectedHost: HOST,
+    });
     expect(replaced.status).toBe(201);
     const reviewer = await withRoles(app, 'rv-rotate@example.com', ['USER', 'REVIEWER']);
     const approve = await reviewer

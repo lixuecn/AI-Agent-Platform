@@ -56,6 +56,9 @@ importers:
       '@agent-studio/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@agent-studio/service-governance':
+        specifier: workspace:*
+        version: link:../../packages/service-governance
       '@agent-studio/tools':
         specifier: workspace:*
         version: link:../../packages/tools
@@ -223,12 +226,18 @@ importers:
 
   apps/worker:
     dependencies:
+      '@agent-studio/agent-gateway':
+        specifier: workspace:*
+        version: link:../../packages/agent-gateway
       '@agent-studio/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       '@agent-studio/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@agent-studio/service-governance':
+        specifier: workspace:*
+        version: link:../../packages/service-governance
       bullmq:
         specifier: ^6.8.0
         version: 6.8.0(ioredis@6.2.0)(pg@8.23.1)
@@ -327,6 +336,25 @@ importers:
       tsx:
         specifier: ^4.23.16
         version: 4.23.16
+
+  packages/service-governance:
+    dependencies:
+      '@agent-studio/agent-gateway':
+        specifier: workspace:*
+        version: link:../agent-gateway
+      '@agent-studio/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agent-studio/database':
+        specifier: workspace:*
+        version: link:../database
+      ioredis:
+        specifier: ^6.2.0
+        version: 6.2.0
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
 
   packages/tools:
     dependencies:

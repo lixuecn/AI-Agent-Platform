@@ -13,3 +13,4 @@ export * from './developers';
 export * from './registry';
 export * from './verification';
 export * from './agent-test';
+export * from './governance';

@@ -36,7 +36,7 @@ export function DraftStatusTag({ status }: { status: DraftStatus }) {
 
 const HEALTH_LABELS = {
   UNKNOWN: '未知',
-  ONLINE: '在线',
+  HEALTHY: '健康',
   DEGRADED: '降级',
   OFFLINE: '离线',
 } as const;
@@ -44,7 +44,15 @@ const HEALTH_LABELS = {
 export function HealthTag({ health }: { health: keyof typeof HEALTH_LABELS }) {
   return (
     <Tag
-      color={health === 'ONLINE' ? 'green' : health === 'OFFLINE' ? 'red' : 'default'}
+      color={
+        health === 'HEALTHY'
+          ? 'green'
+          : health === 'OFFLINE'
+            ? 'red'
+            : health === 'DEGRADED'
+              ? 'orange'
+              : 'default'
+      }
       data-testid="agent-health"
     >
       健康：{HEALTH_LABELS[health]}

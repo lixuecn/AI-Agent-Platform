@@ -1,3 +1,4 @@
+import type { AgentHealthStatus } from './governance';
 import { z } from 'zod';
 import { PROTOCOL_ARTIFACT_TYPES, PROTOCOL_VERSION } from './agent-protocol';
 
@@ -781,7 +782,7 @@ export interface AgentSummaryView {
   visibility: AgentVisibility | null;
   currentVersion: number | null;
   /** 健康状态由 10 提供，接入前为 UNKNOWN。 */
-  health: 'UNKNOWN' | 'ONLINE' | 'DEGRADED' | 'OFFLINE';
+  health: AgentHealthStatus;
   updatedAt: string;
 }
 

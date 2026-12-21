@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import type {
+  AgentMonitorView,
   AgentDetailView,
   AgentTestRecordView,
   AgentSummaryView,
@@ -213,5 +214,16 @@ export function useRunAgentTest(id: string) {
       void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'tests', id] });
       void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
     },
+  });
+}
+
+/** 服务监控（10 REQ-004）：健康状态、探测历史与当前并发；每 30 秒刷新。 */
+export function useAgentMonitor(id: string) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...REGISTRY_KEY, scope, 'monitor', id],
+    queryFn: () => api.get<AgentMonitorView>(`/developer/agents/${id}/metrics`),
+    enabled: !!scope,
+    refetchInterval: 30_000,
   });
 }

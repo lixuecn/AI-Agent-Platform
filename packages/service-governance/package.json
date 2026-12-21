@@ -1,0 +1,40 @@
+{
+  "name": "@agent-studio/service-governance",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "lint": "eslint src test",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agent-studio/agent-gateway": "workspace:*",
+    "@agent-studio/contracts": "workspace:*",
+    "@agent-studio/database": "workspace:*",
+    "ioredis": "^6.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  }
+}

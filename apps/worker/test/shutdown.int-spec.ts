@@ -32,7 +32,9 @@ describe('graceful shutdown', () => {
     });
     let output = '';
     child.stdout!.on('data', (d) => (output += d));
-    const exited = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)));
+    const exited = new Promise<number | null>((resolve) =>
+      child.on('exit', (code) => resolve(code)),
+    );
 
     // 等待 worker 启动
     const started = Date.now();

@@ -14,7 +14,7 @@ import {
   Typography,
 } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import type { AgentDetailView, AgentVersionView } from '@agent-studio/contracts';
 import { ErrorState, Loading } from '../../../components/state';
 import { errorMessage } from '../../../features/auth/form';
@@ -320,6 +320,7 @@ export function AgentSettings() {
           <Typography.Text type="secondary">
             {a.currentVersion === null ? '尚未发布' : `当前版本 v${a.currentVersion}`}
           </Typography.Text>
+          <Link to={`/developer/agents/${a.id}/monitor`}>服务监控</Link>
         </Flex>
       </Flex>
       {a.draftStatus === 'REJECTED' && a.reviewNote && (

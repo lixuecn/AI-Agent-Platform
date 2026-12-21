@@ -18,6 +18,7 @@
     "@agent-studio/agent-runtime": "workspace:*",
     "@agent-studio/contracts": "workspace:*",
     "@agent-studio/database": "workspace:*",
+    "@agent-studio/service-governance": "workspace:*",
     "@agent-studio/tools": "workspace:*",
     "@nestjs/common": "^12.7.3",
     "@nestjs/core": "^12.7.3",

@@ -32,7 +32,10 @@ import {
 } from './transitions.js';
 
 type Tx = Prisma.TransactionClient;
-type AgentRow = Prisma.AgentGetPayload<{ include: { versions: true; currentVersion: true } }>;
+const HEALTH_SELECT = { select: { status: true, agentVersionId: true } } as const;
+type AgentRow = Prisma.AgentGetPayload<{
+  include: { versions: true; currentVersion: true; healthState: typeof HEALTH_SELECT };
+}>;
 
 /** 审核者看到的草稿版本与提交轮次。 */
 export interface ReviewSeen {
@@ -153,7 +156,10 @@ export class RegistryService {
   async list(user: AuthUser): Promise<AgentSummaryView[]> {
     const rows = await this.db.agent.findMany({
       where: { developerId: user.id },
-      include: { currentVersion: true },
+      include: {
+        currentVersion: true,
+        healthState: HEALTH_SELECT,
+      },
       orderBy: { updatedAt: 'desc' },
     });
     return rows.map((r) => this.summary(r));
@@ -166,7 +172,9 @@ export class RegistryService {
     draftStatus: AgentSummaryView['draftStatus'];
     visibility: 'PUBLIC' | 'PRIVATE' | null;
     updatedAt: Date;
+    currentVersionId: string | null;
     currentVersion: { version: number } | null;
+    healthState?: { status: AgentSummaryView['health']; agentVersionId: string | null } | null;
   }): AgentSummaryView {
     return {
       id: r.id,
@@ -175,7 +183,11 @@ export class RegistryService {
       draftStatus: r.draftStatus,
       visibility: r.visibility === null ? null : r.visibility === 'PUBLIC' ? 'public' : 'private',
       currentVersion: r.currentVersion?.version ?? null,
-      health: 'UNKNOWN',
+      // 10：健康状态只对当前版本有效（刚发布的新版本在探测前为 UNKNOWN）
+      health:
+        r.healthState && r.healthState.agentVersionId === r.currentVersionId
+          ? r.healthState.status
+          : 'UNKNOWN',
       updatedAt: r.updatedAt.toISOString(),
     };
   }
@@ -187,7 +199,11 @@ export class RegistryService {
   ) {
     const row = await this.db.agent.findUnique({
       where: { id },
-      include: { versions: { orderBy: { version: 'desc' } }, currentVersion: true },
+      include: {
+        versions: { orderBy: { version: 'desc' } },
+        currentVersion: true,
+        healthState: HEALTH_SELECT,
+      },
     });
     return assertAccessible(
       row ? Object.assign(row, { ownerId: row.developerId }) : null,
@@ -370,7 +386,11 @@ export class RegistryService {
     await tx.$queryRaw`SELECT id FROM agents WHERE id = ${id}::uuid FOR UPDATE`;
     return tx.agent.findUnique({
       where: { id },
-      include: { versions: { orderBy: { version: 'desc' } }, currentVersion: true },
+      include: {
+        versions: { orderBy: { version: 'desc' } },
+        currentVersion: true,
+        healthState: HEALTH_SELECT,
+      },
     });
   }
 

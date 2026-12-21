@@ -80,6 +80,7 @@ export const DEVELOPER_AGENT_ROUTES = {
   list: '/developer/agents',
   register: '/developer/agents/register',
   settings: '/developer/agents/:id/settings',
+  monitor: '/developer/agents/:id/monitor',
 } as const;
 
 export const PLACEHOLDER_ROUTES: NavItem[] = [

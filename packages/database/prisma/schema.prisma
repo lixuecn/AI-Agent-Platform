@@ -363,6 +363,8 @@ model Agent {
   versions       AgentVersion[]   @relation("AgentVersions")
   credential     AgentCredential?
   testRecords    AgentTestRecord[]
+  healthState    AgentHealthState?
+  healthChecks   AgentHealthCheck[]
 
   @@index([developerId, updatedAt])
   @@index([status, visibility])
@@ -559,4 +561,75 @@ model AgentTestRecord {
   @@index([agentId, mode, createdAt])
   @@index([agentId, startedAt])
   @@map("agent_test_records")
+}
+
+// ───────────── 10 服务治理 ─────────────
+
+/// PRD §4.4 Health：由探测与真实调用统计更新，不等于发布状态。
+enum AgentHealth {
+  UNKNOWN
+  HEALTHY
+  DEGRADED
+  OFFLINE
+}
+
+/// 当前健康状态与下次探测时间（10 DES-001）。单独成表：健康变化不触碰 agents.updated_at 与草稿并发控制。
+model AgentHealthState {
+  agentId     String      @id @map("agent_id") @db.Uuid
+  status      AgentHealth @default(UNKNOWN)
+  /// 状态针对的版本：发布新版本后重新从 UNKNOWN 开始
+  agentVersionId String?  @map("agent_version_id") @db.Uuid
+  reason      String?
+  changedAt   DateTime    @default(now()) @map("changed_at") @db.Timestamptz(3)
+  nextProbeAt DateTime    @default(now()) @map("next_probe_at") @db.Timestamptz(3)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([nextProbeAt])
+  @@map("agent_health_states")
+}
+
+/// 每次健康探测的记录（PRD §10 agent_health_checks）；原始记录保留 7 天。
+model AgentHealthCheck {
+  id             String   @id @default(uuid()) @db.Uuid
+  agentId        String   @map("agent_id") @db.Uuid
+  agentVersionId String   @map("agent_version_id") @db.Uuid
+  observedAt     DateTime @default(now()) @map("observed_at") @db.Timestamptz(3)
+  ok             Boolean
+  /// 探测后的健康状态
+  status         AgentHealth
+  latencyMs      Int      @map("latency_ms")
+  reason         String?
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId, observedAt])
+  @@index([observedAt])
+  @@map("agent_health_checks")
+}
+
+enum ServiceLeaseStatus {
+  ACTIVE
+  RELEASED
+  /// 租约过期但远程可能仍在执行：继续占用并发，由 13 核对终态后释放
+  EXPIRED_PENDING_RECONCILE
+}
+
+/// Agent 逻辑并发占用（PRD §10 service_leases，10 DES-002）：数据库是占用事实的权威来源。
+/// fencing_token 取自全局序列，单调递增；写入调用记录时以 token 作条件，旧持有者的写入被拒绝。
+model ServiceLease {
+  id             String             @id @default(uuid()) @db.Uuid
+  invocationId   String             @unique @map("invocation_id")
+  agentId        String             @map("agent_id") @db.Uuid
+  agentVersionId String?            @map("agent_version_id") @db.Uuid
+  fencingToken   BigInt             @map("fencing_token")
+  status         ServiceLeaseStatus @default(ACTIVE)
+  expiresAt      DateTime           @map("expires_at") @db.Timestamptz(3)
+  acquiredAt     DateTime           @default(now()) @map("acquired_at") @db.Timestamptz(3)
+  releasedAt     DateTime?          @map("released_at") @db.Timestamptz(3)
+
+  @@index([agentId, status])
+  @@index([status, expiresAt])
+  @@map("service_leases")
 }
