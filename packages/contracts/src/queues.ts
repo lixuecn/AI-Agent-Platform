@@ -1,10 +1,20 @@
-/** 队列名常量（PRD FR-07：初期 agent-jobs 与 workflow-jobs）。 */
+/** 队列名常量（PRD FR-09）。13 起改用 PRD 队列名，原 agent-jobs / workflow-jobs 删除（未被使用）。 */
 export const QueueName = {
   SYSTEM_SMOKE: 'system-smoke',
-  AGENT_JOBS: 'agent-jobs',
-  WORKFLOW_JOBS: 'workflow-jobs',
-  /** 10：受控健康探测（PRD FR-09） */
+  /** 10：受控健康探测 */
   AGENT_HEALTH: 'agent-health',
+  /** 13：派发与调用外部 Agent（含技术重试） */
+  AGENT_DISPATCH: 'agent-dispatch',
+  /** 13：异步任务状态轮询 */
+  AGENT_STATUS: 'agent-status',
+  /** 13：恢复与核对扫描 */
+  JOB_RECOVERY: 'job-recovery',
+  /** 14：产物下载入库（13 投递，14 消费） */
+  ARTIFACT_INGEST: 'artifact-ingest',
+  /** 16：验收结算（预留） */
+  SETTLEMENT: 'settlement',
+  /** 15：工作流编排（预留） */
+  WORKFLOW_CONTROL: 'workflow-control',
 } as const;
 
 export type QueueName = (typeof QueueName)[keyof typeof QueueName];

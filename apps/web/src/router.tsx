@@ -4,6 +4,7 @@ import { RequireAuth, RequireRole } from './features/auth/guards';
 import { AppLayout } from './layouts/AppLayout';
 import {
   DEVELOPER_AGENT_ROUTES,
+  JOB_ROUTES,
   LEGACY_REDIRECTS,
   MARKET_ROUTES,
   type NavItem,
@@ -23,6 +24,9 @@ import { ResetPassword } from './pages/auth/ResetPassword';
 import { ComingSoon } from './pages/ComingSoon';
 import { Credits } from './pages/Credits';
 import { Home } from './pages/Home';
+import { JobDetail } from './pages/jobs/JobDetail';
+import { JobList } from './pages/jobs/JobList';
+import { NewJob } from './pages/jobs/NewJob';
 import { AgentDetail } from './pages/market/AgentDetail';
 import { Market } from './pages/market/Market';
 import { NotFound } from './pages/NotFound';
@@ -49,6 +53,9 @@ export const routes: RouteObject[] = [
       { path: '/docs/agent-protocol', element: <AgentProtocolDocs /> },
       { path: MARKET_ROUTES.list, element: <Market /> },
       { path: MARKET_ROUTES.detail, element: <AgentDetail /> },
+      { path: JOB_ROUTES.list, element: guard({ auth: true }, <JobList />) },
+      { path: JOB_ROUTES.create, element: guard({ auth: true }, <NewJob />) },
+      { path: JOB_ROUTES.detail, element: guard({ auth: true }, <JobDetail />) },
       ...[
         { path: DEVELOPER_AGENT_ROUTES.list, page: <AgentList /> },
         { path: DEVELOPER_AGENT_ROUTES.register, page: <RegisterAgent /> },

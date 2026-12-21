@@ -46,13 +46,13 @@ export function useMarketList(f: MarketFilters) {
  * 不缓存（gcTime 0）：浏览器 Cookie 与本地会话可能短暂不一致（如另一标签页登录），
  * 私有详情只在当前页面显示，离开后不留在缓存中被再次展示（CR）。
  */
-export function useMarketAgent(id: string) {
+export function useMarketAgent(id: string, enabled = true) {
   const { user, isLoading, error } = useSession();
   const qc = useQueryClient();
   const query = useQuery({
     queryKey: [...MARKET_KEY, 'detail', id, user?.id ?? null] as const,
     queryFn: () => api.get<MarketAgentDetail>(`/agents/${encodeURIComponent(id)}`),
-    enabled: !isLoading && !error,
+    enabled: enabled && !isLoading && !error,
     retry: false,
     gcTime: 0,
     // 页面打开期间请求中的详情不因其他接口的 401 被移除（否则停在加载中）；离开即丢弃

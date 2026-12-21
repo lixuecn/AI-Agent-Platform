@@ -95,7 +95,7 @@
 
 ### REQ-009 取消
 
-- 业务规则：`POST /api/v1/runs/:id/cancel`（owner）：QUEUED/RETRY_WAIT → CANCELLED 并释放冻结；RUNNING/WAITING_EXTERNAL → CANCEL_REQUESTED：停止后续调度，不再发起新调用；已发出的同步请求等待其结束；外部不支持取消的异步任务继续核对到终态，界面诚实标注“服务方可能仍在执行”；最终 Run CANCELLED，按 FR-14 规则（未交付不收费）释放冻结，已交付但用户取消的结果不计费（见待确认 3）。终态 Run 取消返回 409（PRD FR-09、AT-30）。
+- 业务规则：`POST /api/v1/runs/:id/cancel`（owner）：QUEUED/RETRY_WAIT → CANCELLED 并释放冻结；RUNNING/WAITING_EXTERNAL → CANCEL_REQUESTED：停止后续调度，不再发起新调用；已发出的同步请求等待其结束；外部不支持取消的异步任务继续核对到终态，界面诚实标注“服务方可能仍在执行”；最终 Run CANCELLED，按 FR-14 规则（未交付不收费）释放冻结，已交付但用户取消的结果不计费（见待确认 3）。终态 Run 取消返回 409（PRD FR-09、AT-30）。RETRY_WAIT 期间若此前尝试可能已被服务方执行（429/503/超时等），取消后不再发起调用、无法核实，按 REQ-008 转 UNKNOWN_OUTCOME 并保持冻结，不按“未交付”释放（REQ-008 优先）。
 - 验收条件：异步任务轮询期间取消：不再发起新的调用，继续查询到外部终态后 Run CANCELLED，冻结全部释放；取消后无新 Attempt 记录。
 
 ### REQ-010 恢复与核对
@@ -110,7 +110,7 @@
 
 ### REQ-012 配额
 
-- 业务规则：每用户活跃（QUEUED/RUNNING/WAITING_EXTERNAL）Job ≤ `USER_MAX_ACTIVE_JOBS`（默认 5），每日受理 ≤ `USER_MAX_DAILY_JOBS`（默认 100），超出 429。
+- 业务规则：每用户活跃（QUEUED/RUNNING/WAITING_EXTERNAL）Job ≤ `USER_MAX_ACTIVE_JOBS`（默认 5），每日受理 ≤ `USER_MAX_DAILY_JOBS`（默认 100），超出 429。当前 Run 结果待核对（UNKNOWN_OUTCOME）的任务不计入活跃数：平台已不再执行它，冻结的积分仍占用可用余额；列表与详情对这类任务显示“结果待核对”。
 - 验收条件：第 6 个活跃任务被拒绝。
 
 ### REQ-013 重新执行

@@ -110,6 +110,33 @@ export async function acquireLease(db: PrismaClient, p: AcquireParams): Promise<
 }
 
 /**
+ * 同一调用重新发送前原子接管它仍保留的占用（13 CR 第 3 轮 N-02）：
+ * 可能已执行的调用在退避或崩溃重放期间不释放占用（远端可能仍在执行），下一次尝试以期望的旧 token 接管，
+ * 换发新 token（旧 token 随即失效）、状态回到 ACTIVE、到期时间重设为短租约；不重新计数，因此不会因满载被挤掉。
+ * 旧 token 已不匹配或占用已释放时返回 null，由调用方改走 acquireLease。
+ */
+export async function takeoverLease(
+  db: PrismaClient,
+  p: AcquireParams & { expectedToken: bigint },
+): Promise<Lease | null> {
+  if (!(p.ttlMs > 0)) throw new RangeError('ttlMs 必须为正数');
+  return db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('gov-lease:' || ${p.agentId}::uuid::text, 0))`;
+    const seq = await tx.$queryRaw<{ token: bigint }[]>`
+      SELECT nextval('service_lease_fence_seq') AS token`;
+    const token = seq[0]!.token;
+    const expiresAt = new Date(Date.now() + p.ttlMs);
+    const n = await tx.$executeRaw`
+      UPDATE service_leases
+      SET fencing_token = ${token}, status = 'ACTIVE', expires_at = ${expiresAt}, released_at = NULL
+      WHERE invocation_id = ${p.invocationId} AND fencing_token = ${p.expectedToken}
+        AND status IN ('ACTIVE', 'EXPIRED_PENDING_RECONCILE')`;
+    if (n === 0) return null;
+    return { invocationId: p.invocationId, agentId: p.agentId, fencingToken: token, expiresAt };
+  });
+}
+
+/**
  * 续期（心跳）或异步受理后把占用保留到截止时间：只有当前持有者、且租约尚未过期时可以操作。
  * 已过期（即使清理任务还没把它转为待核对）的租约不能续期，暂停后恢复的旧 Worker 无法重新取得写权限。
  * 截止时间与 clock_timestamp()（语句执行时的实际时间）比较，而不是 now()（事务开始时间）：
@@ -122,13 +149,16 @@ export async function renewLease(
   until: number | Date,
 ): Promise<Date> {
   const expiresAt = typeof until === 'number' ? new Date(Date.now() + until) : until;
-  const n = await db.$executeRaw`
-    UPDATE service_leases SET expires_at = ${expiresAt}
+  // 只延长不缩短：晚到的心跳不能把异步受理后保留到执行期限的占用改回短租约（13 CR 第 2 轮 I-02）
+  const rows = await db.$queryRaw<{ expires_at: Date }[]>`
+    UPDATE service_leases SET expires_at = GREATEST(expires_at, ${expiresAt}::timestamptz)
     WHERE invocation_id = ${invocationId} AND fencing_token = ${token}
       AND status = 'ACTIVE' AND expires_at > clock_timestamp()
-      AND ${expiresAt}::timestamptz > clock_timestamp()`;
-  if (n === 0) throw new LeaseError('STALE_LEASE', '租约已过期、已失效或已被其他持有者取代');
-  return expiresAt;
+      AND ${expiresAt}::timestamptz > clock_timestamp()
+    RETURNING expires_at`;
+  if (rows.length === 0)
+    throw new LeaseError('STALE_LEASE', '租约已过期、已失效或已被其他持有者取代');
+  return rows[0]!.expires_at;
 }
 
 async function releaseWhere(

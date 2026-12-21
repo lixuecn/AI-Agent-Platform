@@ -22,6 +22,8 @@
 
 - DES-004 中 Job / 报价项一致性对账：SETTLED 冻结的消费额等于已交付项与平台费之和；COMPLETED Job 的每个已交付项恰有一条奖励。
 - `credit_holds.quote_id`、奖励流水的 `job_id` / `quote_item_id` / `invocation_id` 的外键，随 13 建表补上。
+  - 13 进展（2026-12-20，迁移 `20261221080000_jobs_dispatch`）：`credit_holds.job_id`、`credit_holds.quote_id` 外键已补（`NOT VALID`：不回溯校验 13 之前的历史行，新写入一律校验）。
+  - 奖励流水的 `job_id` / `quote_item_id` / `invocation_id` 外键与 Job / 报价项一致性对账改由 [16](../16-acceptance-reviews/requirements.md) 随验收结算一起补：13 不产生结算与奖励，16 才是这些字段的首个写入方。
 
 ## 与原设计的差异
 

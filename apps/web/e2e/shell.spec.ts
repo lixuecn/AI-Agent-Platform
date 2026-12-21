@@ -3,7 +3,6 @@ import { registerViaApi } from './helpers';
 
 const NAV = [
   { label: '工作台', path: '/dashboard' },
-  { label: 'Jobs 大厅', path: '/jobs' },
   { label: '工作流', path: '/workflows' },
 ];
 
@@ -23,6 +22,10 @@ test('登录后导航可到达全部占位页面且标题正确', async ({ page 
     await expect(page).toHaveTitle(`${item.label} - Agent Studio`);
     await expect(page.getByText('建设中')).toBeVisible();
   }
+  // Jobs 大厅已在 13 实现
+  await nav.getByRole('link', { name: 'Jobs 大厅', exact: true }).click();
+  await expect(page).toHaveTitle('Jobs 大厅 - Agent Studio');
+  await expect(page.getByText('建设中')).toHaveCount(0);
   // Agent 市场已在 12 实现
   await nav.getByRole('link', { name: 'Agent 市场', exact: true }).click();
   await expect(page).toHaveTitle('Agent 市场 - Agent Studio');

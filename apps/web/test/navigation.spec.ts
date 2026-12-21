@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Role } from '@agent-studio/contracts';
 import {
   isNavVisible,
+  JOB_ROUTES,
   LEGACY_REDIRECTS,
   MARKET_ROUTES,
   NAV_ITEMS,
@@ -41,9 +42,14 @@ describe('06 REQ-006 主导航', () => {
     expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/developer/agents'))).toBe(false);
   });
 
-  it('12：/agents 与 /agents/:id 是公开的真实页面，不再是占位路由；发布任务仍需登录', () => {
+  it('12：/agents 与 /agents/:id 是公开的真实页面，不再是占位路由', () => {
     expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/agents'))).toBe(false);
     expect(MARKET_ROUTES).toEqual({ list: '/agents', detail: '/agents/:id' });
-    expect(PLACEHOLDER_ROUTES.find((r) => r.path === '/jobs/new')?.auth).toBe(true);
+  });
+
+  it('13：/jobs、/jobs/new、/jobs/:id 是真实页面（需要登录），不再是占位路由', () => {
+    expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/jobs'))).toBe(false);
+    expect(JOB_ROUTES).toEqual({ list: '/jobs', create: '/jobs/new', detail: '/jobs/:id' });
+    expect(NAV_ITEMS.find((i) => i.path === '/jobs')?.auth).toBe(true);
   });
 });

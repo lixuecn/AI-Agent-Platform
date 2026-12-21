@@ -58,6 +58,10 @@ model User {
   hostVerifications HostVerification[]
   agentCredentials  AgentCredential[]
   rewardAccount     DeveloperRewardAccount?
+  quotes            Quote[]
+  jobs              Job[]
+  attachments       Attachment[]
+  idempotencyKeys   IdempotencyRecord[]
 
   @@map("users")
 }
@@ -155,7 +159,7 @@ model CreditHold {
   status          CreditHoldStatus @default(HELD)
   jobId           String?          @map("job_id") @db.Uuid
   runId           String?          @map("run_id") @db.Uuid
-  /// 11：冻结对应的报价快照（quotes 表由 13 建立，外键随 13 补）
+  /// 11：冻结对应的报价快照（13 补外键）
   quoteId         String?          @map("quote_id") @db.Uuid
   businessKey     String           @unique @map("business_key")
   consumed        Int?
@@ -169,6 +173,10 @@ model CreditHold {
 
   user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
   usageRecords UsageRecord[]
+  /// 13：任务、报价外键（迁移以 NOT VALID 添加，03/11 时期的历史冻结保留）
+  job          Job?          @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  quote        Quote?        @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+  run          Run?          @relation("RunHold")
 
   @@index([userId, status])
   @@index([jobId])
@@ -406,6 +414,9 @@ model AgentVersion {
   currentOf    Agent?            @relation("AgentCurrentVersion")
   endpoint     AgentEndpoint?
   capabilities AgentCapability[]
+  quoteItems   QuoteItem[]
+  assignments  TaskAssignment[]
+  invocations  AgentInvocation[]
 
   @@unique([agentId, version])
   @@index([agentId, status])
@@ -661,8 +672,9 @@ model AgentPricing {
   credits   Int
   createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  agent    Agent          @relation(fields: [agentId], references: [id], onDelete: Restrict)
-  versions AgentVersion[]
+  agent      Agent          @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  versions   AgentVersion[]
+  quoteItems QuoteItem[]
 
   @@unique([agentId, version])
   @@map("agent_pricing")
@@ -732,4 +744,411 @@ model DeveloperRewardLedger {
   @@index([developerId, createdAt])
   @@index([jobId])
   @@map("developer_reward_ledger")
+}
+
+// ───────────── 13 任务、报价与调用执行 ─────────────
+
+enum QuoteStatus {
+  ACTIVE
+  USED
+  EXPIRED
+}
+
+enum JobMode {
+  AGENT
+  AUTO
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  REVIEWING
+  COMPLETED
+  FAILED
+  CANCELLED
+  DISPUTED
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  WAITING_EXTERNAL
+  RETRY_WAIT
+  CANCEL_REQUESTED
+  UNKNOWN_OUTCOME
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum NodeRunStatus {
+  PENDING
+  READY
+  RUNNING
+  WAITING_EXTERNAL
+  SUCCEEDED
+  FAILED
+  SKIPPED
+  CANCELLED
+}
+
+enum InvocationStatus {
+  PREPARED
+  SENT
+  RETRY_WAIT
+  ACCEPTED
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  UNKNOWN
+}
+
+enum AssignmentStatus {
+  PROPOSED
+  ACCEPTED
+  DISPATCHED
+  DECLINED
+  EXPIRED
+  CANCELLED
+}
+
+enum OutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+/// 报价快照（REQ-001）：输入与附件随报价保存，确认受理时按摘要核对；不冻结积分、不创建任务。
+model Quote {
+  id             String      @id @default(uuid()) @db.Uuid
+  ownerId        String      @map("owner_id") @db.Uuid
+  /// 重新执行（REQ-013）：为已有任务报价
+  jobId          String?     @map("job_id") @db.Uuid
+  title          String
+  description    String
+  mode           JobMode
+  input          Json
+  attachmentIds  String[]    @map("attachment_ids") @db.Uuid
+  inputDigest    String      @map("input_digest")
+  budgetCredits  Int         @map("budget_credits")
+  serviceCredits Int         @map("service_credits")
+  platformFee    Int         @map("platform_fee")
+  total          Int
+  feeRuleVersion Int         @map("fee_rule_version")
+  dataRecipients Json        @map("data_recipients")
+  alternatives   Json        @default("[]")
+  deadline       DateTime?   @db.Timestamptz(3)
+  status         QuoteStatus @default(ACTIVE)
+  expiresAt      DateTime    @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  usedAt         DateTime?   @map("used_at") @db.Timestamptz(3)
+
+  owner       User         @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  job         Job?         @relation("QuoteRetryOf", fields: [jobId], references: [id], onDelete: Restrict)
+  items       QuoteItem[]
+  runs        Run[]
+  creditHolds CreditHold[]
+
+  @@index([ownerId, createdAt])
+  @@map("quotes")
+}
+
+model QuoteItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  quoteId        String   @map("quote_id") @db.Uuid
+  subtaskKey     String   @map("subtask_key")
+  capabilityId   String   @map("capability_id")
+  agentId        String   @map("agent_id") @db.Uuid
+  agentVersionId String   @map("agent_version_id") @db.Uuid
+  priceVersionId String   @map("price_version_id") @db.Uuid
+  serviceCredits Int      @map("service_credits")
+  score          Float?
+  reasons        Json     @default("[]")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  quote        Quote            @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  agentVersion AgentVersion     @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+  pricing      AgentPricing     @relation(fields: [priceVersionId], references: [id], onDelete: Restrict)
+  assignments  TaskAssignment[]
+
+  @@unique([quoteId, subtaskKey])
+  @@map("quote_items")
+}
+
+model Job {
+  id            String    @id @default(uuid()) @db.Uuid
+  ownerId       String    @map("owner_id") @db.Uuid
+  title         String
+  description   String
+  mode          JobMode
+  input         Json
+  attachmentIds String[]  @map("attachment_ids") @db.Uuid
+  budgetCredits Int       @map("budget_credits")
+  /// 首次受理的报价（重新执行的报价记在 Run 上）
+  quoteId       String    @unique @map("quote_id") @db.Uuid
+  status        JobStatus @default(QUEUED)
+  currentRunId  String?   @unique @map("current_run_id") @db.Uuid
+  deadline      DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  owner       User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  currentRun  Run?          @relation("JobCurrentRun", fields: [currentRunId], references: [id], onDelete: Restrict)
+  runs        Run[]         @relation("JobRuns")
+  subtasks    Subtask[]
+  consents    DataConsent[]
+  retryQuotes Quote[]       @relation("QuoteRetryOf")
+  creditHolds CreditHold[]
+
+  @@index([ownerId, createdAt])
+  @@index([ownerId, status])
+  @@map("jobs")
+}
+
+model Subtask {
+  id           String   @id @default(uuid()) @db.Uuid
+  jobId        String   @map("job_id") @db.Uuid
+  key          String
+  capabilityId String   @map("capability_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  job         Job              @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  assignments TaskAssignment[]
+
+  @@unique([jobId, key])
+  @@map("subtasks")
+}
+
+/// 分配（P0 自动接单直接 ACCEPTED）：每个 Run 一份，不覆盖历史。
+model TaskAssignment {
+  id             String           @id @default(uuid()) @db.Uuid
+  subtaskId      String           @map("subtask_id") @db.Uuid
+  runId          String           @map("run_id") @db.Uuid
+  quoteItemId    String           @map("quote_item_id") @db.Uuid
+  agentId        String           @map("agent_id") @db.Uuid
+  agentVersionId String           @map("agent_version_id") @db.Uuid
+  score          Float?
+  reasons        Json             @default("[]")
+  status         AssignmentStatus @default(PROPOSED)
+  acceptedAt     DateTime?        @map("accepted_at") @db.Timestamptz(3)
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  subtask      Subtask      @relation(fields: [subtaskId], references: [id], onDelete: Restrict)
+  run          Run          @relation(fields: [runId], references: [id], onDelete: Restrict)
+  quoteItem    QuoteItem    @relation(fields: [quoteItemId], references: [id], onDelete: Restrict)
+  agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+  nodeRuns     NodeRun[]
+
+  @@unique([runId, subtaskId])
+  @@map("task_assignments")
+}
+
+model Run {
+  id                String    @id @default(uuid()) @db.Uuid
+  jobId             String    @map("job_id") @db.Uuid
+  runNo             Int       @map("run_no")
+  quoteId           String    @map("quote_id") @db.Uuid
+  holdId            String    @unique @map("hold_id") @db.Uuid
+  status            RunStatus @default(QUEUED)
+  lastEventSeq      Int       @default(0) @map("last_event_seq")
+  errorCode         String?   @map("error_code")
+  errorMessage      String?   @map("error_message")
+  cancelRequestedAt DateTime? @map("cancel_requested_at") @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt         DateTime? @map("started_at") @db.Timestamptz(3)
+  finishedAt        DateTime? @map("finished_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  job         Job              @relation("JobRuns", fields: [jobId], references: [id], onDelete: Restrict)
+  currentOf   Job?             @relation("JobCurrentRun")
+  quote       Quote            @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+  hold        CreditHold       @relation("RunHold", fields: [holdId], references: [id], onDelete: Restrict)
+  assignments TaskAssignment[]
+  nodeRuns    NodeRun[]
+  events      RunEvent[]
+  consent     DataConsent?
+
+  @@unique([jobId, runNo])
+  @@index([status, updatedAt])
+  @@map("runs")
+}
+
+model NodeRun {
+  id           String        @id @default(uuid()) @db.Uuid
+  runId        String        @map("run_id") @db.Uuid
+  nodeKey      String        @map("node_key")
+  assignmentId String        @map("assignment_id") @db.Uuid
+  status       NodeRunStatus @default(PENDING)
+  /// 进入 READY 的时间：满载等待从这里计时
+  readyAt      DateTime?     @map("ready_at") @db.Timestamptz(3)
+  outputText   String?       @map("output_text")
+  /// 超过存库上限时转存对象存储的 key
+  outputKey    String?       @map("output_key")
+  output       Json?
+  /// 产物描述（URL 只交给 14 入库，不对用户展示）
+  artifacts    Json          @default("[]")
+  simulated    Boolean?
+  errorCode    String?       @map("error_code")
+  errorMessage String?       @map("error_message")
+  startedAt    DateTime?     @map("started_at") @db.Timestamptz(3)
+  finishedAt   DateTime?     @map("finished_at") @db.Timestamptz(3)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  run        Run              @relation(fields: [runId], references: [id], onDelete: Restrict)
+  assignment TaskAssignment   @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  invocation AgentInvocation?
+
+  @@unique([runId, nodeKey])
+  @@index([status, updatedAt])
+  @@map("node_runs")
+}
+
+/// 外部调用（REQ-006）：调用前持久化；幂等键 = invocationId，所有尝试不变。
+model AgentInvocation {
+  id              String           @id @default(uuid()) @db.Uuid
+  nodeRunId       String           @unique @map("node_run_id") @db.Uuid
+  agentId         String           @map("agent_id") @db.Uuid
+  agentVersionId  String           @map("agent_version_id") @db.Uuid
+  idempotencyKey  String           @unique @map("idempotency_key")
+  inputDigest     String           @map("input_digest")
+  status          InvocationStatus @default(PREPARED)
+  externalTaskId  String?          @map("external_task_id")
+  /// 当前持有并发租约的 fencing token：写入以它为条件，旧持有者的写入被拒绝
+  leaseFence      BigInt?          @map("lease_fence")
+  attemptCount    Int              @default(0) @map("attempt_count")
+  /// 此前某次尝试可能已被对方执行（结果不明后同键重试）：之后不能按"确定未执行"释放冻结
+  mayHaveExecuted Boolean          @default(false) @map("may_have_executed")
+  /// 远端可能仍在执行的最晚时刻：每次发送按“发送时刻 + 服务超时”单调推进（13 CR 第 3 轮 N-03）
+  remoteEndAt     DateTime?        @map("remote_end_at") @db.Timestamptz(3)
+  /// 附件读取地址的实际签发时刻：同键重放沿用，重新签发后随之更新（13 CR 第 3 轮 N-06）
+  attachmentsSignedAt DateTime?    @map("attachments_signed_at") @db.Timestamptz(3)
+  pollCount       Int              @default(0) @map("poll_count")
+  pollAfterMs     Int?             @map("poll_after_ms")
+  nextPollAt      DateTime?        @map("next_poll_at") @db.Timestamptz(3)
+  nextRetryAt     DateTime?        @map("next_retry_at") @db.Timestamptz(3)
+  deadline        DateTime         @db.Timestamptz(3)
+  errorClass      String?          @map("error_class")
+  errorCode       String?          @map("error_code")
+  errorMessage    String?          @map("error_message")
+  /// 终态后迟到的结果只记录为观测（REQ-004）
+  lateResult      Json?            @map("late_result")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt          DateTime?        @map("sent_at") @db.Timestamptz(3)
+  finishedAt      DateTime?        @map("finished_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  nodeRun      NodeRun             @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
+  agentVersion AgentVersion        @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+  attempts     InvocationAttempt[]
+
+  @@unique([agentVersionId, externalTaskId])
+  @@index([status, updatedAt])
+  @@map("agent_invocations")
+}
+
+model InvocationAttempt {
+  id           String    @id @default(uuid()) @db.Uuid
+  invocationId String    @map("invocation_id") @db.Uuid
+  attemptNo    Int       @map("attempt_no")
+  requestId    String    @map("request_id")
+  statusCode   Int?      @map("status_code")
+  errorClass   String?   @map("error_class")
+  errorCode    String?   @map("error_code")
+  latencyMs    Int?      @map("latency_ms")
+  startedAt    DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt   DateTime? @map("finished_at") @db.Timestamptz(3)
+
+  invocation AgentInvocation @relation(fields: [invocationId], references: [id], onDelete: Restrict)
+
+  @@unique([invocationId, attemptNo])
+  @@map("invocation_attempts")
+}
+
+/// 数据外发确认（REQ-002.03）：接收方、字段、附件与时间，随 Run 保存。
+model DataConsent {
+  id          String   @id @default(uuid()) @db.Uuid
+  jobId       String   @map("job_id") @db.Uuid
+  runId       String   @unique @map("run_id") @db.Uuid
+  quoteId     String   @map("quote_id") @db.Uuid
+  recipients  Json
+  confirmedAt DateTime @default(now()) @map("confirmed_at") @db.Timestamptz(3)
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  run Run @relation(fields: [runId], references: [id], onDelete: Restrict)
+
+  @@map("data_consents")
+}
+
+/// 任务输入附件（REQ-003）：归属上传者；24 小时未关联任务可清理。
+model Attachment {
+  id          String   @id @default(uuid()) @db.Uuid
+  ownerId     String   @map("owner_id") @db.Uuid
+  storageKey  String   @unique @map("storage_key")
+  filename    String
+  contentType String   @map("content_type")
+  size        Int
+  sha256      String
+  /// 首次被受理的任务关联后不再清理
+  jobId       String?  @map("job_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  @@index([ownerId, createdAt])
+  @@index([jobId])
+  @@map("attachments")
+}
+
+/// Run 事件（REQ-011）：(run_id, seq) 严格递增，与状态更新同事务写入。
+model RunEvent {
+  runId     String   @map("run_id") @db.Uuid
+  seq       Int
+  type      String
+  payload   Json     @default("{}")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  run Run @relation(fields: [runId], references: [id], onDelete: Restrict)
+
+  @@id([runId, seq])
+  @@map("run_events")
+}
+
+/// Outbox（REQ-005）：与业务状态同事务写入，派发器投递到队列；载荷只含 ID。
+model OutboxEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  topic         String
+  payload       Json
+  /// 业务去重键：同一动作只写一条
+  dedupKey      String       @unique @map("dedup_key")
+  /// 投递到队列时的延迟（轮询、重试排期）
+  delayMs       Int          @default(0) @map("delay_ms")
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  nextAttemptAt DateTime     @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  lastError     String?      @map("last_error")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt        DateTime?    @map("sent_at") @db.Timestamptz(3)
+
+  @@index([status, nextAttemptAt])
+  @@map("outbox_events")
+}
+
+/// 接口幂等记录（REQ-002.04）：按用户与作用域隔离，保留 24 小时；与业务写入同事务。
+model IdempotencyRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  scope          String
+  key            String
+  requestHash    String   @map("request_hash")
+  responseStatus Int      @map("response_status")
+  responseBody   Json     @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, scope, key])
+  @@index([expiresAt])
+  @@map("idempotency_records")
 }

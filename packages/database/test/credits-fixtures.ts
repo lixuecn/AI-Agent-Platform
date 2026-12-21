@@ -17,3 +17,36 @@ export async function balance(prisma: PrismaClient, userId: string) {
     select: { available: true, held: true },
   });
 }
+
+/** 13 之后冻结的 jobId/quoteId 有外键：创建最小的报价与任务行，返回可用于冻结关联的 ID。 */
+export async function makeJobRefs(prisma: PrismaClient, ownerId: string) {
+  const quote = await prisma.quote.create({
+    data: {
+      ownerId,
+      title: 't',
+      description: 'd',
+      mode: 'AGENT',
+      input: {},
+      inputDigest: 'x',
+      budgetCredits: 1000,
+      serviceCredits: 0,
+      platformFee: 0,
+      total: 0,
+      feeRuleVersion: 1,
+      dataRecipients: [],
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  const job = await prisma.job.create({
+    data: {
+      ownerId,
+      title: 't',
+      description: 'd',
+      mode: 'AGENT',
+      input: {},
+      budgetCredits: 1000,
+      quoteId: quote.id,
+    },
+  });
+  return { jobId: job.id, quoteId: quote.id };
+}

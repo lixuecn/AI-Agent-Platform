@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@agent-studio/agent-gateway": "workspace:*",
+    "@agent-studio/agent-runtime": "workspace:*",
     "@agent-studio/contracts": "workspace:*",
     "@agent-studio/database": "workspace:*",
     "@agent-studio/service-governance": "workspace:*",

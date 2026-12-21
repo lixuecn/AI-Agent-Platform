@@ -94,6 +94,11 @@ describe('10 REQ-002 并发租约', () => {
     const lease = await acquireLease(prisma, { agentId, invocationId: 'async', ttlMs: 30_000 });
     // 202 受理：Worker slot 释放，但 Agent 占用保留到任务截止
     await renewLease(prisma, 'async', lease.fencingToken, new Date(Date.now() + 3_600_000));
+    // 13 CR 第 2 轮 I-02：晚到的心跳续期只延长不缩短
+    const kept = await renewLease(prisma, 'async', lease.fencingToken, 60_000);
+    expect(kept.getTime()).toBeGreaterThan(Date.now() + 3_500_000);
+    const row = await prisma.serviceLease.findUniqueOrThrow({ where: { invocationId: 'async' } });
+    expect(row.expiresAt.getTime()).toBeGreaterThan(Date.now() + 3_500_000);
     expect(await codeOf(acquireLease(prisma, { agentId, invocationId: 'next', ttlMs: 1000 }))).toBe(
       'SATURATED',
     );

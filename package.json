@@ -11,7 +11,7 @@
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test --concurrency=1",
-    "test:e2e": "turbo run build --filter=@agent-studio/api --filter=@agent-studio/web && pnpm --filter @agent-studio/web test:e2e",
+    "test:e2e": "turbo run build --filter=@agent-studio/api --filter=@agent-studio/web --filter=@agent-studio/worker && pnpm --filter @agent-studio/web test:e2e",
     "db:migrate": "pnpm --filter @agent-studio/database db:migrate",
     "db:deploy": "pnpm --filter @agent-studio/database db:deploy",
     "db:seed": "node scripts/db-seed.mjs",

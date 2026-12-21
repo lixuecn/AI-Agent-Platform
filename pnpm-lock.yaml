@@ -229,6 +229,9 @@ importers:
       '@agent-studio/agent-gateway':
         specifier: workspace:*
         version: link:../../packages/agent-gateway
+      '@agent-studio/agent-runtime':
+        specifier: workspace:*
+        version: link:../../packages/agent-runtime
       '@agent-studio/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

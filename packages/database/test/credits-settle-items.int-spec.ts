@@ -4,7 +4,7 @@ import { createPrismaClient } from '../src/client';
 import { CreditsError } from '../src/errors';
 import * as credits from '../src/repositories/credits';
 import { resetDatabase } from '../src/test-utils/reset';
-import { balance, makeUser } from './credits-fixtures';
+import { balance, makeJobRefs, makeUser } from './credits-fixtures';
 
 const prisma = createPrismaClient(process.env.DATABASE_URL_TEST!);
 beforeEach(() => resetDatabase(prisma));
@@ -24,7 +24,7 @@ async function hold400() {
     prisma,
     userId,
     400,
-    { jobId: randomUUID(), quoteId: randomUUID() },
+    await makeJobRefs(prisma, userId),
     `job-hold:${randomUUID()}`,
   );
   return { userId, hold };
@@ -168,8 +168,8 @@ describe('11 REQ-003 按报价项部分结算', () => {
 
   it('CR：冻结幂等比较报价、任务、运行关联；同键同金额不同报价返回冲突，相同关联（大小写不同）返回原冻结', async () => {
     const userId = await makeUser(prisma, 1000);
-    const quoteId = randomUUID();
-    const jobId = randomUUID();
+    const { jobId, quoteId } = await makeJobRefs(prisma, userId);
+    const other = await makeJobRefs(prisma, userId);
     const first = await credits.hold(prisma, userId, 330, { jobId, quoteId }, 'job:q');
     const same = await credits.hold(
       prisma,
@@ -180,8 +180,8 @@ describe('11 REQ-003 按报价项部分结算', () => {
     );
     expect(same).toMatchObject({ created: false, hold: { id: first.hold.id } });
     for (const refs of [
-      { jobId, quoteId: randomUUID() },
-      { jobId: randomUUID(), quoteId },
+      { jobId, quoteId: other.quoteId },
+      { jobId: other.jobId, quoteId },
       { jobId, quoteId, runId: randomUUID() },
       { jobId },
     ])
@@ -191,7 +191,7 @@ describe('11 REQ-003 按报价项部分结算', () => {
     // 终态后的重放同样校验关联
     await credits.release(prisma, first.hold.id, { reason: 'USER_CANCELLED' });
     expect(
-      await codeOf(credits.hold(prisma, userId, 330, { jobId, quoteId: randomUUID() }, 'job:q')),
+      await codeOf(credits.hold(prisma, userId, 330, { jobId, quoteId: other.quoteId }, 'job:q')),
     ).toBe('IDEMPOTENCY_CONFLICT');
     expect(await balance(prisma, userId)).toEqual({ available: 1000, held: 0 });
   });

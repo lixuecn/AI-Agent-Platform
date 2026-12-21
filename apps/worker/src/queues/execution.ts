@@ -1,0 +1,141 @@
+import { Queue, Worker } from 'bullmq';
+import { runChannel } from '@agent-studio/contracts';
+import type { Redis } from 'ioredis';
+import type { Logger } from 'pino';
+import {
+  type DispatchJobData,
+  QueueName,
+  type RecoveryJobData,
+  type StatusJobData,
+} from '@agent-studio/contracts';
+import { dispatchNode } from '../execution/dispatch.js';
+import type { ExecDeps } from '../execution/deps.js';
+import { RECOVERY_TICK_MS, recoverOnce } from '../execution/recovery.js';
+import { pollInvocation } from '../execution/status.js';
+import { startOutboxLoop } from '../outbox/dispatcher.js';
+
+export const RECOVERY_SCHEDULER = 'job-recovery-tick';
+
+export interface ExecutionOptions {
+  dispatchConcurrency: number;
+  statusConcurrency: number;
+  /** BullMQ Worker 阻塞连接（maxRetriesPerRequest = null） */
+  workerConnection: Redis;
+  /** 生产者连接：快速失败，Redis 不可用时 Outbox 保持 PENDING */
+  producerConnection: Redis;
+  outboxIntervalMs?: number;
+}
+
+/**
+ * 13 执行链路：Outbox 派发器 + agent-dispatch / agent-status 消费者 + job-recovery 定时核对。
+ * 返回关闭函数（按启动的逆序关闭）。
+ */
+export async function startExecution(
+  deps: ExecDeps,
+  o: ExecutionOptions,
+): Promise<{ name: string; close: () => Promise<unknown> }[]> {
+  const { logger } = deps;
+  const producer = { connection: o.producerConnection };
+  const queues: Record<string, Queue> = Object.fromEntries(
+    [
+      QueueName.AGENT_DISPATCH,
+      QueueName.AGENT_STATUS,
+      QueueName.ARTIFACT_INGEST,
+      QueueName.SETTLEMENT,
+    ].map((name) => [name, new Queue(name, producer)]),
+  );
+  const closers: { name: string; close: () => Promise<unknown> }[] = [];
+  // 提交后通知（13 DES-008）：发布 Run 最新事件序号；失败只告警，订阅方按序号补拉
+  const notifyRuns = async (runIds: Iterable<string>) => {
+    for (const runId of new Set(runIds)) {
+      try {
+        const run = await deps.db.run.findUnique({
+          where: { id: runId },
+          select: { lastEventSeq: true },
+        });
+        if (run) await o.producerConnection.publish(runChannel(runId), String(run.lastEventSeq));
+      } catch (e) {
+        logger.warn({ err: (e as Error).message, runId }, 'run event notify failed');
+      }
+    }
+  };
+  const watch = (w: Worker, name: string, log: Logger) => {
+    w.on('failed', (job, err) =>
+      log.error({ jobId: job?.id, err: err.message }, `${name} job failed`),
+    );
+    w.on('error', (err) => log.warn({ err: err.message }, `${name} worker error`));
+  };
+
+  if (o.dispatchConcurrency > 0) {
+    const w = new Worker<DispatchJobData>(
+      QueueName.AGENT_DISPATCH,
+      async (job) => {
+        const r = await dispatchNode(deps, job.data.nodeRunId);
+        logger.info({ nodeRunId: job.data.nodeRunId, result: r }, 'dispatch processed');
+        if (r !== 'skipped') {
+          const n = await deps.db.nodeRun.findUnique({
+            where: { id: job.data.nodeRunId },
+            select: { runId: true },
+          });
+          if (n) await notifyRuns([n.runId]);
+        }
+      },
+      { connection: o.workerConnection, concurrency: o.dispatchConcurrency },
+    );
+    watch(w, 'agent-dispatch', logger);
+    closers.push({ name: 'agent-dispatch-worker', close: () => w.close() });
+  }
+  if (o.statusConcurrency > 0) {
+    const w = new Worker<StatusJobData>(
+      QueueName.AGENT_STATUS,
+      async (job) => {
+        const r = await pollInvocation(deps, job.data.invocationId, job.data.pollNo);
+        logger.debug(
+          { invocationId: job.data.invocationId, pollNo: job.data.pollNo, result: r },
+          'status polled',
+        );
+        if (r !== 'skipped') {
+          const inv = await deps.db.agentInvocation.findUnique({
+            where: { id: job.data.invocationId },
+            select: { nodeRun: { select: { runId: true } } },
+          });
+          if (inv) await notifyRuns([inv.nodeRun.runId]);
+        }
+      },
+      { connection: o.workerConnection, concurrency: o.statusConcurrency },
+    );
+    watch(w, 'agent-status', logger);
+    closers.push({ name: 'agent-status-worker', close: () => w.close() });
+  }
+
+  const recoveryQueue = new Queue<RecoveryJobData>(QueueName.JOB_RECOVERY, {
+    connection: o.workerConnection,
+  });
+  await recoveryQueue.upsertJobScheduler(
+    RECOVERY_SCHEDULER,
+    { every: RECOVERY_TICK_MS },
+    { name: 'tick', data: { kind: 'tick' }, opts: { removeOnComplete: 100, removeOnFail: 100 } },
+  );
+  const recovery = new Worker<RecoveryJobData>(
+    QueueName.JOB_RECOVERY,
+    async () => {
+      const { runIds, ...r } = await recoverOnce(deps);
+      if (Object.values(r).some((v) => v > 0)) logger.info(r, 'job recovery');
+      await notifyRuns(runIds);
+    },
+    { connection: o.workerConnection, concurrency: 1 },
+  );
+  watch(recovery, 'job-recovery', logger);
+
+  const stopOutbox = startOutboxLoop(deps.db, queues, logger, o.outboxIntervalMs);
+  closers.push(
+    { name: 'job-recovery-worker', close: () => recovery.close() },
+    { name: 'job-recovery-queue', close: () => recoveryQueue.close() },
+    { name: 'outbox', close: stopOutbox },
+    ...Object.entries(queues).map(([name, q]) => ({
+      name: `queue:${name}`,
+      close: () => q.close(),
+    })),
+  );
+  return closers;
+}

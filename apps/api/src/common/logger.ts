@@ -13,11 +13,22 @@ export const REDACT_PATHS = [
   ...SENSITIVE_KEYS.flatMap((k) => [k, `*.${k}`, `*.*.${k}`]),
 ];
 
+/** 附件签名读取地址的签名就是访问凭据：访问日志只保留路径与过期时间（13 CR）。 */
+export function scrubUrl(url: unknown): unknown {
+  return typeof url === 'string' ? url.replace(/([?&]sig=)[^&#]*/gi, `$1${REDACTED}`) : url;
+}
+
 export function createLoggerParams(level: string, pretty: boolean): Params {
   return {
     pinoHttp: {
       level,
-      redact: { paths: REDACT_PATHS, censor: REDACTED },
+      redact: { paths: [...REDACT_PATHS, 'req.query.sig'], censor: REDACTED },
+      serializers: {
+        req: (req: { url?: unknown }) => {
+          req.url = scrubUrl(req.url);
+          return req;
+        },
+      },
       genReqId: (req: IncomingMessage, res: ServerResponse) => {
         const id = resolveRequestId(req.headers['x-request-id']);
         res.setHeader('X-Request-Id', id);

@@ -1,9 +1,10 @@
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import pino from 'pino';
-import { SafeHttpClient } from '@agent-studio/agent-gateway';
+import { AgentGateway, SafeHttpClient } from '@agent-studio/agent-gateway';
+import { attachmentUrlKey, createStorageDriver } from '@agent-studio/agent-runtime';
 import { type AgentHealthJobData, QueueName, type SmokeJobData } from '@agent-studio/contracts';
-import { createPrismaClient } from '@agent-studio/database';
+import { createPrismaClient, credentials } from '@agent-studio/database';
 import { probeRedis } from './bootstrap/probe.js';
 import { retryWithBackoff } from './bootstrap/retry.js';
 import { loadWorkerConfig } from './config.js';
@@ -12,6 +13,7 @@ import {
   HEALTH_TICK_MS,
   HEALTH_TICK_SCHEDULER,
 } from './queues/agent-health.js';
+import { startExecution } from './queues/execution.js';
 import { createSmokeProcessor } from './queues/system-smoke.js';
 import { installShutdown } from './shutdown.js';
 
@@ -66,14 +68,15 @@ async function main(): Promise<void> {
   );
   smokeWorker.on('error', (err) => logger.warn({ err: err.message }, 'smoke worker error'));
 
+  // 09 受控出站客户端：健康探测与调用共用
+  const client = new SafeHttpClient({
+    policy: {
+      allowInsecure: config.NODE_ENV !== 'production' && config.AGENT_ALLOW_INSECURE_ENDPOINTS,
+    },
+  });
   // 10：受控健康探测
   const closers: { name: string; close: () => Promise<unknown> }[] = [];
   if (config.AGENT_HEALTH_CONCURRENCY > 0) {
-    const client = new SafeHttpClient({
-      policy: {
-        allowInsecure: config.NODE_ENV !== 'production' && config.AGENT_ALLOW_INSECURE_ENDPOINTS,
-      },
-    });
     const healthQueue = new Queue<AgentHealthJobData>(QueueName.AGENT_HEALTH, {
       connection: redis,
     });
@@ -99,10 +102,61 @@ async function main(): Promise<void> {
     );
   }
 
+  // 13：Outbox 派发、调用执行、异步轮询与恢复核对
+  const wrapper = config.CREDENTIALS_MASTER_KEY
+    ? credentials.createEnvKeyWrapper(config.CREDENTIALS_MASTER_KEY)
+    : null;
+  if (!wrapper) logger.warn('CREDENTIALS_MASTER_KEY 未配置：外部调用会因凭据不可用而失败');
+  const gateway = new AgentGateway({
+    client,
+    credentials: {
+      async resolve(target) {
+        if (!wrapper || !target.agentVersionId) throw new Error('credential unavailable');
+        const v = await prisma.agentVersion.findUniqueOrThrow({
+          where: { id: target.agentVersionId },
+          select: { credentialRef: true },
+        });
+        if (!v.credentialRef) throw new Error('credential unavailable');
+        return credentials.resolveForInvocation(
+          prisma,
+          wrapper,
+          v.credentialRef,
+          target.agentVersionId,
+        );
+      },
+    },
+  });
+  const producer = new Redis(config.REDIS_URL, {
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+    connectTimeout: 1000,
+  });
+  producer.on('error', () => {});
+  const execution = await startExecution(
+    {
+      db: prisma,
+      gateway,
+      storage: createStorageDriver(config),
+      logger,
+      attachmentKey: config.CREDENTIALS_MASTER_KEY
+        ? attachmentUrlKey(config.CREDENTIALS_MASTER_KEY)
+        : null,
+      publicApiBaseUrl: config.PUBLIC_API_BASE_URL,
+    },
+    {
+      dispatchConcurrency: config.AGENT_DISPATCH_CONCURRENCY,
+      statusConcurrency: config.AGENT_STATUS_CONCURRENCY,
+      workerConnection: redis,
+      producerConnection: producer,
+    },
+  );
+
   installShutdown(
     [
       { name: 'smoke-worker', close: () => smokeWorker.close() },
+      ...execution,
       ...closers,
+      { name: 'redis-producer', close: async () => producer.quit() },
       { name: 'redis', close: async () => redis.quit() },
       { name: 'prisma', close: () => prisma.$disconnect() },
     ],

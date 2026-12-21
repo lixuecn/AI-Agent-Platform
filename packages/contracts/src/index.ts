@@ -16,3 +16,4 @@ export * from './agent-test';
 export * from './governance';
 export * from './service-pricing';
 export * from './marketplace';
+export * from './jobs';

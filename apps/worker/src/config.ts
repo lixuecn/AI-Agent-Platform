@@ -14,6 +14,21 @@ const schema = z.object({
     .transform((v) => v === 'true'),
   /** 0 表示不运行健康探测（单元测试等场景） */
   AGENT_HEALTH_CONCURRENCY: z.coerce.number().int().min(0).default(3),
+  /** 13 调用执行并发（每个 Worker 进程）；0 表示不消费该队列 */
+  AGENT_DISPATCH_CONCURRENCY: z.coerce.number().int().min(0).default(5),
+  AGENT_STATUS_CONCURRENCY: z.coerce.number().int().min(0).default(5),
+  /** 08 凭据主密钥（与 API 相同）：调用时解密服务凭据；同时派生附件签名密钥 */
+  CREDENTIALS_MASTER_KEY: z.string().min(1).optional(),
+  /** 外部 Agent 可访问的平台 API 地址（附件短期读取地址的前缀） */
+  PUBLIC_API_BASE_URL: z.string().url().default('http://localhost:3000/api/v1'),
+  /** 对象存储（与 API 相同；本地驱动请使用绝对路径，保证 API 与 Worker 指向同一目录） */
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  STORAGE_LOCAL_DIR: z.string().default('./storage-data'),
+  S3_ENDPOINT: z.string().url().optional(),
+  S3_REGION: z.string().optional(),
+  S3_BUCKET: z.string().optional(),
+  S3_ACCESS_KEY_ID: z.string().optional(),
+  S3_SECRET_ACCESS_KEY: z.string().optional(),
 });
 
 export type WorkerConfig = z.infer<typeof schema>;
