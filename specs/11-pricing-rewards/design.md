@@ -18,7 +18,7 @@
 
 ## 分阶段交付
 
-报价快照表 `quotes` / `quote_items` 与 Job 终态由 [13 TASK-001](../13-job-dispatch/task.md) 建立，验收触发结算属于 [16](../16-acceptance-reviews/requirements.md)。本阶段提供结算、发奖、对账的仓储能力，以下两项“待 13”：
+报价快照表 `quotes` / `quote_items` 与 Job 终态由 [13 TASK-001](../13-job-dispatch/task.md) 建立，验收触发结算属于 [16](../16-acceptance-reviews/requirements.md)。本阶段提供结算、发奖、对账的仓储能力，以下两项原计划“待 13”，现状见每项说明：
 
 - DES-004 中 Job / 报价项一致性对账：SETTLED 冻结的消费额等于已交付项与平台费之和；COMPLETED Job 的每个已交付项恰有一条奖励。
 - `credit_holds.quote_id`、奖励流水的 `job_id` / `quote_item_id` / `invocation_id` 的外键，随 13 建表补上。
@@ -111,11 +111,11 @@
 - [ ] DES-004 对账扩展（关联 REQ-005）— 部分完成
   - 实现方案：
     - 已完成：`reconcileRewards` 检查奖励账户余额等于流水之和，有流水但没有账户也算差异。
-    - 待 13：SETTLED 冻结与报价项、Job 终态的一致性检查（需要 `quotes` / `quote_items`），差异进入 18 的告警列表。
+    - 移交 [16 TASK-001](../16-acceptance-reviews/task.md)：SETTLED 冻结与报价项、Job 终态的一致性检查（`quotes` / `quote_items` 已由 13 建立，结算与发奖由 16 首次写入），差异进入 18 的告警列表。
   - 涉及文件：`packages/database/src/repositories/rewards.ts`（已完成部分）。
   - 接口与数据变化：对账结果 `RewardReconcileDiff`。
   - 验证方式：`rewards.int-spec.ts` 中 REQ-005 用例。
-  - 完成证据：人为改动余额、写入孤立流水后都能报告差异。Job 一致性部分待 13，本项保持未勾选。
+  - 完成证据：人为改动余额、写入孤立流水后都能报告差异。Job 一致性部分移交 16，本项保持未勾选。
 
 ## 待确认项
 

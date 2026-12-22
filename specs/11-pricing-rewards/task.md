@@ -5,7 +5,9 @@
 本目录分两个阶段交付：
 
 - 阶段 1：TASK-001、TASK-002、TASK-003、TASK-004（奖励余额对账部分）。
-- 阶段 2：依赖 [13 TASK-001](../13-job-dispatch/task.md) 的 `quotes` / `quote_items` 与 Job 终态，包括 TASK-004 的 Job / 报价项一致性检查，以及相关外键。
+- 阶段 2：TASK-004 的 Job / 报价项一致性检查，以及奖励流水 `job_id` / `quote_item_id` / `invocation_id` 外键。
+  - `credit_holds.job_id` / `quote_id` 外键已随 13 补上（迁移 `20261221080000_jobs_dispatch`）。
+  - 其余部分移交 [16 TASK-001](../16-acceptance-reviews/task.md)：13 不产生结算与奖励，16 的验收结算才是这些数据的首个写入方。
 
 - [x] TASK-001 价格版本、平台费规则与报价计算
   - 关联：REQ-001、REQ-002；DES-001
@@ -31,10 +33,10 @@
   - 结果：数据库 10 项、接口 3 项、E2E 1 项通过。
 - [ ] TASK-004 对账扩展（部分完成）
   - 关联：REQ-005；DES-004
-  - 前置依赖：TASK-003；[13 TASK-001](../13-job-dispatch/task.md)（quotes 表）
-  - 验证：`rewards.int-spec.ts`（REQ-005 用例）；待 13 后补 `reconcile-v2.int-spec.ts`。
+  - 前置依赖：TASK-003；[13 TASK-001](../13-job-dispatch/task.md)（quotes 表，已完成）；[16 TASK-001](../16-acceptance-reviews/task.md)（结算与发奖写入）
+  - 验证：`rewards.int-spec.ts`（REQ-005 用例）；TASK-004.02 由 16 补 `reconcile-v2.int-spec.ts`。
   - [x] TASK-004.01 奖励账户余额 = 流水之和（`reconcileRewards`）：人为制造差异后能报告。
-  - [ ] TASK-004.02 SETTLED 冻结与报价项、COMPLETED Job 与奖励的一致性检查（待 13）
+  - [ ] TASK-004.02 SETTLED 冻结与报价项、COMPLETED Job 与奖励的一致性检查（移交 [16 TASK-001](../16-acceptance-reviews/task.md)）
 
 ## 测试记录（2026-12-20）
 
