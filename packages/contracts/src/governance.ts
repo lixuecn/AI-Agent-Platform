@@ -160,6 +160,8 @@ export interface DeveloperInvocationView {
 export interface DeveloperInvocationListView {
   items: DeveloperInvocationView[];
   nextCursor: string | null;
+  /** 17：符合筛选条件的总数（不受分页影响），与工作台卡片一致 */
+  total: number;
 }
 
 export const developerInvocationQuerySchema = z

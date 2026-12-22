@@ -9,7 +9,7 @@ import { passwordSchema } from '@agent-studio/contracts';
 import { api } from '../../lib/api-client';
 import { usePageTitle } from '../../lib/use-page-title';
 import { applyServerErrors, errorMessage, TextField } from '../../features/auth/form';
-import { SESSION_KEY } from '../../features/auth/session';
+import { setSessionUser } from '../../features/auth/session';
 import { AuthCard } from './AuthCard';
 
 const schema = z
@@ -39,8 +39,9 @@ export function ResetPassword() {
     mutationFn: (v: Values) =>
       api.post('/auth/password/reset', { token, newPassword: v.newPassword }),
     onSuccess: () => {
-      // 重置会撤销该用户的全部会话：清掉缓存的登录状态，否则登录页会用旧缓存直接跳转工作台
-      queryClient.setQueryData(SESSION_KEY, null);
+      // 重置会撤销该用户的全部会话：清掉缓存的登录状态与用户数据，否则登录页会用旧缓存直接跳转工作台，
+      // 换账号登录后也可能读到上一个用户的缓存（17 CR S2）
+      setSessionUser(queryClient, null);
       navigate('/login?reset=1', { replace: true });
     },
     onError: (err) => applyServerErrors(err, setError),

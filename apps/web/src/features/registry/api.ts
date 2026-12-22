@@ -233,7 +233,9 @@ export function useAgentMonitor(id: string) {
   });
 }
 
-export type InvocationFilters = Partial<Pick<DeveloperInvocationQuery, 'agentId' | 'status'>>;
+export type InvocationFilters = Partial<
+  Pick<DeveloperInvocationQuery, 'agentId' | 'status' | 'from' | 'to'>
+>;
 
 /** 调用记录（10 REQ-004.02）：只含摘要字段；游标分页，“加载更多”。 */
 export function useDeveloperInvocations(f: InvocationFilters) {

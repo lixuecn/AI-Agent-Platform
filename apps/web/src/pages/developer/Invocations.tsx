@@ -1,4 +1,4 @@
-import { Button, Card, Flex, Select, Table, Tag, Typography } from 'antd';
+import { Button, Card, DatePicker, Flex, Select, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -10,6 +10,7 @@ import {
 import { Empty, ErrorState } from '../../components/state';
 import { INVOCATION_STATUS_LABELS } from '../../features/jobs/labels';
 import { useDeveloperInvocations, useMyAgents } from '../../features/registry/api';
+import { isoRange, parseDayRange, withDayRange } from '../../lib/day-range';
 import { usePageTitle } from '../../lib/use-page-title';
 
 const STATUS_COLORS: Partial<Record<AgentInvocationStatus, string>> = {
@@ -87,8 +88,10 @@ export function Invocations() {
     ? (rawStatus as AgentInvocationStatus)
     : undefined;
   const agents = useMyAgents();
-  const q = useDeveloperInvocations({ agentId, status });
+  const range = parseDayRange(params);
+  const q = useDeveloperInvocations({ agentId, status, ...isoRange(range) });
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+  const total = q.data?.pages[0]?.total;
   const setFilter = (key: 'agentId' | 'status', value: string | undefined) =>
     setParams(
       (prev) => {
@@ -134,6 +137,20 @@ export function Invocations() {
               label: INVOCATION_STATUS_LABELS[s],
             }))}
           />
+          <DatePicker.RangePicker
+            aria-label="调用日期范围"
+            value={range}
+            onChange={(v) => setParams((prev) => withDayRange(prev, v), { replace: true })}
+          />
+          {total !== undefined && (
+            <Typography.Text
+              type="secondary"
+              style={{ alignSelf: 'center' }}
+              data-testid="invocations-total"
+            >
+              共 {total} 条
+            </Typography.Text>
+          )}
         </Flex>
         {q.error ? (
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />

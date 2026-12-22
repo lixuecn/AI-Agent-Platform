@@ -480,6 +480,8 @@ export const outboxJobId = (outboxId: string) => `ob_${outboxId}`;
 export const jobListQuerySchema = z.object({
   keyword: z.string().trim().max(100).optional(),
   status: z.enum(JOB_STATUSES).optional(),
+  /** 17：按当前 Run 状态筛选（工作台“等待外部结果”卡片 = status=RUNNING&runStatus=WAITING_EXTERNAL） */
+  runStatus: z.enum(RUN_STATUSES).optional(),
   agentId: z.string().uuid().optional(),
   from: z.string().datetime().optional(),
   to: z.string().datetime().optional(),
@@ -505,6 +507,8 @@ export interface JobSummaryView {
 export interface JobListView {
   items: JobSummaryView[];
   nextCursor: string | null;
+  /** 17：符合筛选条件的总数（不受分页影响），与工作台卡片一致 */
+  total: number;
 }
 
 export interface InvocationAttemptView {

@@ -1,13 +1,20 @@
 import { PlusOutlined } from '@ant-design/icons';
-import { Button, Card, Flex, Input, Select, Table, Tag, Typography } from 'antd';
+import { Button, Card, DatePicker, Flex, Input, Select, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { JOB_STATUSES, type JobStatus, type JobSummaryView } from '@agent-studio/contracts';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  JOB_STATUSES,
+  type JobStatus,
+  type JobSummaryView,
+  RUN_STATUS_LABELS,
+  RUN_STATUSES,
+} from '@agent-studio/contracts';
 import { Empty, ErrorState } from '../../components/state';
 import { useJobList } from '../../features/jobs/api';
 import { JOB_STATUS_LABELS, jobStatusTag } from '../../features/jobs/labels';
+import { isoRange, parseDayRange, withDayRange } from '../../lib/day-range';
 import { usePageTitle } from '../../lib/use-page-title';
 
 const columns: ColumnsType<JobSummaryView> = [
@@ -45,13 +52,33 @@ const columns: ColumnsType<JobSummaryView> = [
   },
 ];
 
-/** 我的任务（13 REQ-014.02）。 */
+const pick = <T extends string>(all: readonly T[], v: string | null) =>
+  all.includes(v as T) ? (v as T) : undefined;
+
+/**
+ * 我的任务（13 REQ-014.02）。状态、执行状态与创建日期范围同步网址（17：工作台卡片跳转到这里，
+ * 显示的总数与卡片一致）。
+ */
 export function JobList() {
   usePageTitle('Jobs 大厅');
   const [keyword, setKeyword] = useState<string>();
-  const [status, setStatus] = useState<JobStatus>();
-  const q = useJobList({ keyword, status });
+  const [params, setParams] = useSearchParams();
+  const status = pick(JOB_STATUSES, params.get('status'));
+  const runStatus = pick(RUN_STATUSES, params.get('runStatus'));
+  const range = parseDayRange(params);
+  const setParam = (key: string, value: string | undefined) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        return next;
+      },
+      { replace: true },
+    );
+  const q = useJobList({ keyword, status, runStatus, ...isoRange(range) });
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+  const total = q.data?.pages[0]?.total;
 
   return (
     <Flex vertical gap={16}>
@@ -78,10 +105,33 @@ export function JobList() {
             placeholder="全部状态"
             style={{ width: 160 }}
             value={status}
-            onChange={setStatus}
+            onChange={(v) => setParam('status', v)}
             aria-label="状态筛选"
             options={JOB_STATUSES.map((s) => ({ value: s, label: JOB_STATUS_LABELS[s] }))}
           />
+          {runStatus && (
+            <Tag
+              closable
+              onClose={() => setParam('runStatus', undefined)}
+              style={{ alignSelf: 'center' }}
+            >
+              执行状态：{RUN_STATUS_LABELS[runStatus]}
+            </Tag>
+          )}
+          <DatePicker.RangePicker
+            aria-label="创建日期范围"
+            value={range}
+            onChange={(v) => setParams((prev) => withDayRange(prev, v), { replace: true })}
+          />
+          {total !== undefined && (
+            <Typography.Text
+              type="secondary"
+              style={{ alignSelf: 'center' }}
+              data-testid="jobs-total"
+            >
+              共 {total} 个
+            </Typography.Text>
+          )}
         </Flex>
         {q.error ? (
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />

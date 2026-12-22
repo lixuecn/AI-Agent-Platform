@@ -10,6 +10,7 @@ import {
   type RejectResultView,
   type ReviewDecisionRequest,
 } from '@agent-studio/contracts';
+import { useSession } from '../auth/session';
 import { api } from '../../lib/api-client';
 import { qs } from '../credits/api';
 import { JOBS_KEY } from '../jobs/api';
@@ -119,11 +120,13 @@ export const reportReview = (reviewId: string, reason: string) =>
 export const fetchAgentReviews = (agentId: string, cursor: string) =>
   api.get<AgentReviewsView>(`/agents/${enc(agentId)}/reviews${qs({ cursor })}`);
 
+/** 通知：缓存键带用户 ID（页头在登录守卫之外，换号时不沿用上一个用户的通知，17 CR A11） */
 export function useNotifications(enabled: boolean) {
+  const { user } = useSession();
   return useQuery({
-    queryKey: NOTIFICATIONS_KEY,
+    queryKey: [...NOTIFICATIONS_KEY, user?.id] as const,
     queryFn: () => api.get<{ items: NotificationView[]; unread: number }>('/notifications'),
-    enabled,
+    enabled: enabled && !!user,
     refetchInterval: 60_000,
   });
 }

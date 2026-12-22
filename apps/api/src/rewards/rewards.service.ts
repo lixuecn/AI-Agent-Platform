@@ -24,12 +24,20 @@ export class RewardsService {
           }
         : {}),
     };
-    const [account, granted, total, rows] = await Promise.all([
+    const ranged = !!(q.from || q.to);
+    const [account, granted, rangeGranted, total, rows] = await Promise.all([
       db.developerRewardAccount.findUnique({ where: { developerId } }),
       db.developerRewardLedger.aggregate({
         where: { developerId, type: 'GRANT' },
         _sum: { rewardPoints: true },
       }),
+      // 17：筛选范围内的发放合计（与工作台“范围内奖励发放”同一口径，便于核对）
+      ranged
+        ? db.developerRewardLedger.aggregate({
+            where: { ...where, type: 'GRANT' },
+            _sum: { rewardPoints: true },
+          })
+        : null,
       db.developerRewardLedger.count({ where }),
       db.developerRewardLedger.findMany({
         where,
@@ -53,6 +61,7 @@ export class RewardsService {
       // BIGINT 余额：奖励点数远小于 2^53，转为 number 安全
       balance: Number(account?.balance ?? 0n),
       totalGranted: granted._sum.rewardPoints ?? 0,
+      grantedInRange: rangeGranted ? (rangeGranted._sum.rewardPoints ?? 0) : null,
       total,
       page: q.page,
       pageSize: q.pageSize,

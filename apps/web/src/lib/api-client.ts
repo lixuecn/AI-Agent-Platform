@@ -33,6 +33,11 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   /** 额外请求头，如 Idempotency-Key。 */
   headers?: Record<string, string>;
+  /**
+   * 401 不触发全局会话失效处理：读取会话本身（/users/me）时用，401 只表示未登录，由会话查询结果表达；
+   * 旧的会话请求晚到的 401 不能清掉刚显式写入的新身份（17 CR G6）
+   */
+  skipAuthExpiry?: boolean;
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -51,7 +56,10 @@ function newRequestId(): string {
   );
 }
 
-export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+export async function apiRequest<T>(
+  path: string,
+  { skipAuthExpiry, ...options }: RequestOptions = {},
+): Promise<T> {
   const requestId = newRequestId();
   const headers: Record<string, string> = { 'X-Request-Id': requestId, ...options.headers };
   const method = (options.method ?? 'GET').toUpperCase();
@@ -97,7 +105,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       err.requestId ?? res.headers.get('x-request-id') ?? requestId,
       err.details,
     );
-    if (res.status === 401) onUnauthenticated?.(error);
+    if (res.status === 401 && !skipAuthExpiry) onUnauthenticated?.(error);
     throw error;
   }
   return data as T;

@@ -1,24 +1,22 @@
 import { expect, test } from '@playwright/test';
 import { registerViaApi } from './helpers';
 
-const NAV = [{ label: '工作台', path: '/dashboard' }];
-
 test('首页显示服务正常', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle('首页 - Agent Studio');
   await expect(page.getByText('服务正常')).toBeVisible();
 });
 
-test('登录后导航可到达全部占位页面且标题正确', async ({ page }) => {
+test('登录后导航可到达各页面且标题正确', async ({ page }) => {
   await registerViaApi(page, 'nav');
   await page.goto('/');
   const nav = page.getByRole('navigation');
-  for (const item of NAV) {
-    await nav.getByRole('link', { name: item.label, exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`${item.path}$`));
-    await expect(page).toHaveTitle(`${item.label} - Agent Studio`);
-    await expect(page.getByText('建设中')).toBeVisible();
-  }
+  // 工作台已在 17 实现
+  await nav.getByRole('link', { name: '工作台', exact: true }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page).toHaveTitle('工作台 - Agent Studio');
+  await expect(page.getByTestId('dashboard-consumer')).toBeVisible();
+  await expect(page.getByText('建设中')).toHaveCount(0);
   // 工作流已在 15 实现
   await nav.getByRole('link', { name: '工作流', exact: true }).click();
   await expect(page).toHaveURL(/\/workflows$/);

@@ -29,7 +29,14 @@ export function isNavVisible(item: NavItem, roles: readonly Role[] | undefined):
 }
 
 /** 已实现的页面（其余先显示“建设中”）。 */
-const IMPLEMENTED = new Set(['/account/credits', '/developer', '/agents', '/jobs', '/workflows']);
+const IMPLEMENTED = new Set([
+  '/dashboard',
+  '/account/credits',
+  '/developer',
+  '/agents',
+  '/jobs',
+  '/workflows',
+]);
 
 const DEVELOPER_ONLY: readonly Role[] = ['DEVELOPER'];
 

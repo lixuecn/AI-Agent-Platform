@@ -14,12 +14,20 @@ export const PNG = Buffer.from(
 export const REPORT_MD = '# 产物报告\n\n- 第一条\n\n<script>window.__artifactXss = 1</script>';
 const TOKEN = 'e2e-stub-agent-token-0123456789';
 
+/** 下一次执行的应答；`fail` 时按协议返回不可重试的 FAILED（17 E2E 构造失败任务） */
+export interface Reply {
+  delayMs?: number;
+  text: string;
+  artifacts: Record<string, unknown>[];
+  fail?: { code: string; message: string };
+}
+
 export interface StubAgent {
   base: string;
   /** 每个路径被请求的次数 */
   hits: Map<string, number>;
   /** 下一次执行的应答 */
-  set(reply: { delayMs?: number; text: string; artifacts: Record<string, unknown>[] }): void;
+  set(reply: Reply): void;
   close(): Promise<void>;
 }
 
@@ -29,7 +37,7 @@ export interface StubAgent {
  */
 export async function startStubAgent(): Promise<StubAgent> {
   const hits = new Map<string, number>();
-  let reply: { delayMs?: number; text: string; artifacts: Record<string, unknown>[] } = {
+  let reply: Reply = {
     text: '完成',
     artifacts: [],
   };
@@ -43,14 +51,24 @@ export async function startStubAgent(): Promise<StubAgent> {
         const body = JSON.parse(raw) as { invocationId: string };
         const r = reply;
         setTimeout(() => {
-          res.writeHead(200, { 'content-type': 'application/json' });
+          // 同步失败按协议用 4xx 返回失败结构（PRD §8.7）
+          res.writeHead(r.fail ? 422 : 200, { 'content-type': 'application/json' });
           res.end(
-            JSON.stringify({
-              protocolVersion: 'marketplace-http-v1',
-              invocationId: body.invocationId,
-              status: 'SUCCEEDED',
-              output: { text: r.text, artifacts: r.artifacts },
-            }),
+            JSON.stringify(
+              r.fail
+                ? {
+                    protocolVersion: 'marketplace-http-v1',
+                    invocationId: body.invocationId,
+                    status: 'FAILED',
+                    error: { ...r.fail, retryable: false },
+                  }
+                : {
+                    protocolVersion: 'marketplace-http-v1',
+                    invocationId: body.invocationId,
+                    status: 'SUCCEEDED',
+                    output: { text: r.text, artifacts: r.artifacts },
+                  },
+            ),
           );
         }, r.delayMs ?? 0);
       });

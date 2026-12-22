@@ -51,7 +51,8 @@ export class InvocationsQueryService {
       // 未外发的调用（PREPARED 等）对服务方不可见
       { attemptCount: { gt: 0 } },
     ];
-    if (q.agentId) and.push({ agentId: q.agentId });
+    // 筛选与返回的 Agent 都以版本所属为准，与归属判断一致（17 CR G3-1：不用冗余的 agentId 列）
+    if (q.agentId) and.push({ agentVersion: { agentId: q.agentId } });
     if (q.status) and.push({ status: q.status });
     if (q.from || q.to)
       and.push({
@@ -60,6 +61,8 @@ export class InvocationsQueryService {
           ...(q.to ? { lte: new Date(q.to) } : {}),
         },
       });
+    // 总数按同样的筛选条件、不含游标（17：与工作台卡片一致）
+    const total = await this.prisma.client.agentInvocation.count({ where: { AND: [...and] } });
     if (cursor)
       and.push({
         OR: [
@@ -73,13 +76,12 @@ export class InvocationsQueryService {
       take: q.limit + 1,
       select: {
         id: true,
-        agentId: true,
         status: true,
         attemptCount: true,
         createdAt: true,
         finishedAt: true,
         errorCode: true,
-        agentVersion: { select: { version: true, agent: { select: { name: true } } } },
+        agentVersion: { select: { version: true, agent: { select: { id: true, name: true } } } },
       },
     });
     const page = rows.slice(0, q.limit);
@@ -87,7 +89,7 @@ export class InvocationsQueryService {
     return {
       items: page.map((i) => ({
         id: i.id,
-        agentId: i.agentId,
+        agentId: i.agentVersion.agent.id,
         agentName: i.agentVersion.agent.name,
         version: i.agentVersion.version,
         status: i.status as AgentInvocationStatus,
@@ -104,6 +106,7 @@ export class InvocationsQueryService {
               'base64url',
             )
           : null,
+      total,
     };
   }
 }

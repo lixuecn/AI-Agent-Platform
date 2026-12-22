@@ -1,7 +1,6 @@
 import { InfoCircleOutlined } from '@ant-design/icons';
 import { Card, Col, DatePicker, Flex, Row, Statistic, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -16,9 +15,8 @@ import { Empty } from '../../components/state/Empty';
 import { ErrorState } from '../../components/state/ErrorState';
 import { formatCredits, formatDelta } from '../../features/credits/labels';
 import { useDeveloperRewards } from '../../features/rewards/api';
+import { isoRange, useUrlDayRange } from '../../lib/day-range';
 import { usePageTitle } from '../../lib/use-page-title';
-
-type RangeValue = [Dayjs | null, Dayjs | null] | null;
 
 const columns: ColumnsType<DeveloperRewardEntry> = [
   {
@@ -83,16 +81,26 @@ const columns: ColumnsType<DeveloperRewardEntry> = [
 /** 开发者贡献奖励（11 REQ-004，/developer/rewards）。 */
 export function Rewards() {
   usePageTitle('贡献奖励');
-  const [range, setRange] = useState<RangeValue>(null);
+  // 17：日期范围同步网址（工作台“范围内发放”卡片跳转带上 from/to）
+  const [range, setRange] = useUrlDayRange();
   const [page, setPage] = useState(1);
-  const query = useDeveloperRewards({
-    page,
-    from: range?.[0]?.startOf('day').toISOString(),
-    to: range?.[1]?.endOf('day').toISOString(),
-  });
+  const query = useDeveloperRewards({ page, ...isoRange(range) });
   const stats = [
     { key: 'balance', title: '奖励余额', tint: 'tint-mint', value: query.data?.balance },
     { key: 'granted', title: '累计发放', tint: 'tint-sky', value: query.data?.totalGranted },
+    // 17：按日期筛选时显示范围内发放（与工作台卡片一致）
+    ...(range
+      ? [
+          {
+            key: 'granted-range',
+            title: '所选范围发放',
+            tint: 'tint-lavender',
+            value: query.data?.grantedInRange ?? undefined,
+            // 切换范围时旧数据只作占位：范围合计属于旧范围（或无范围时为空），新数据到达前显示加载（17 CR A4）
+            pending: query.isPlaceholderData || query.data?.grantedInRange == null,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -114,8 +122,11 @@ export function Rewards() {
         <>
           <Row gutter={[20, 20]}>
             {stats.map((s) => (
-              <Col key={s.key} xs={24} sm={12}>
-                <Card className={`glass ${s.tint}`} loading={query.isLoading}>
+              <Col key={s.key} xs={24} sm={range ? 8 : 12}>
+                <Card
+                  className={`glass ${s.tint}`}
+                  loading={query.isLoading || ('pending' in s && s.pending)}
+                >
                   <Statistic
                     title={s.title}
                     value={s.value ?? 0}

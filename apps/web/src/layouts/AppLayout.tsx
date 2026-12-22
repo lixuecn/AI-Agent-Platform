@@ -60,8 +60,9 @@ export function AppLayout() {
             ))}
           </nav>
           <div className="header-right">
-            {user && <NotificationBell />}
-            {user && <CreditsBadge />}
+            {/* 按用户 ID 分键：换号时重新挂载；两个同级组件的 key 必须互不相同（17 CR G8） */}
+            {user && <NotificationBell key={`notifications-${user.id}`} />}
+            {user && <CreditsBadge key={`credits-${user.id}`} />}
             <UserMenu />
           </div>
         </Header>

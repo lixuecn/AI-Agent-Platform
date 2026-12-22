@@ -23,6 +23,7 @@ import { JobsModule } from './jobs/jobs.module.js';
 import { DeliveryModule } from './delivery/delivery.module.js';
 import { WorkflowsModule } from './workflows/workflows.module.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
+import { DashboardModule } from './dashboard/dashboard.module.js';
 import { MatchingModule } from './scheduler/matching/matching.module.js';
 import { AgentTestsModule } from './agent-tests/agent-tests.module.js';
 import { GovernanceModule } from './governance/governance.module.js';
@@ -58,6 +59,7 @@ export class AppModule implements NestModule {
         DeliveryModule,
         WorkflowsModule,
         ReviewsModule,
+        DashboardModule,
         ToolsModule,
         HealthModule,
         ...(env.NODE_ENV === 'production' ? [] : [DevModule]),

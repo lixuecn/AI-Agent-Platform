@@ -9,6 +9,7 @@ import {
   type JobStatus,
   type QuoteRequest,
   type QuoteView,
+  type RunStatus,
 } from '@agent-studio/contracts';
 import { api } from '../../lib/api-client';
 import { qs } from '../credits/api';
@@ -18,6 +19,10 @@ export const JOBS_KEY = ['jobs'] as const;
 export interface JobFilters {
   keyword?: string;
   status?: JobStatus;
+  /** 17：当前 Run 状态与创建时间范围（工作台卡片跳转） */
+  runStatus?: RunStatus;
+  from?: string;
+  to?: string;
 }
 
 /** 我的任务（13 REQ-014）：游标分页，“加载更多”。 */

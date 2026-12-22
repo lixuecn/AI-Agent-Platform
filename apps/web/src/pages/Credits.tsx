@@ -16,7 +16,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   CREDIT_LEDGER_TYPES,
   CREDITS_PAGE_SIZE,
@@ -39,6 +39,7 @@ import {
   formatDelta,
   LEDGER_TYPE_COLORS,
 } from '../features/credits/labels';
+import { parseDayRange, withDayRange } from '../lib/day-range';
 import { usePageTitle } from '../lib/use-page-title';
 
 type RangeValue = [Dayjs | null, Dayjs | null] | null;
@@ -98,9 +99,25 @@ const ledgerColumns: ColumnsType<CreditLedgerEntry> = [
   },
 ];
 
+/** 积分流水：类型与日期范围同步网址（17：工作台“范围内结算消费”卡片跳转带上 type=SETTLE 与 from/to） */
 function LedgerTab() {
-  const [type, setType] = useState<CreditLedgerType | undefined>();
-  const [range, setRange] = useState<RangeValue>(null);
+  const [params, setParams] = useSearchParams();
+  const rawType = params.get('type');
+  const type = CREDIT_LEDGER_TYPES.includes(rawType as CreditLedgerType)
+    ? (rawType as CreditLedgerType)
+    : undefined;
+  const setType = (v: CreditLedgerType | undefined) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (v) next.set('type', v);
+        else next.delete('type');
+        return next;
+      },
+      { replace: true },
+    );
+  const range = parseDayRange(params);
+  const setRange = (v: RangeValue) => setParams((prev) => withDayRange(prev, v), { replace: true });
   const [page, setPage] = useState(1);
   const query = useCreditLedger({ type, page, ...toRange(range) });
 

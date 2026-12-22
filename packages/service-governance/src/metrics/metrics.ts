@@ -359,3 +359,44 @@ export async function agentQuality(
     out.set(id, { successRate, p50Ms: successRate.trusted ? (p50.get(id) ?? null) : null });
   return out;
 }
+
+/**
+ * 开发者名下全部服务在 [from, to] 内的实时汇总（17 工作台开发者视图）：口径同 metricsSummary。
+ * 归属与 10 调用记录列表相同：调用的版本 → 版本所属 Agent → Agent 的开发者（CR G3：不用调用上冗余的
+ * agent_id，两处按同一关联判断归属，总数可在列表中按同样范围核对）。
+ * 耗时中位数只在成功率样本可信时给出（与市场卡片一致）。
+ */
+export async function developerMetricsSummary(
+  db: Db,
+  developerId: string,
+  from: Date,
+  to: Date,
+): Promise<InvocationCounts & { successRate: SampledValue; p50Ms: number | null }> {
+  const rows = await db.$queryRaw<CountRow[]>`
+    SELECT ${AGG}
+    ${DERIVED}
+    JOIN agent_versions v ON v.id = i.agent_version_id
+    JOIN agents ag ON ag.id = v.agent_id
+    WHERE ag.developer_id = ${developerId}::uuid AND i.attempt_count > 0
+      AND i.created_at >= ${from} AND i.created_at <= ${to}`;
+  const counts = countsOf(rows[0]);
+  const successRate = successRateOf(counts);
+  return { ...counts, successRate, p50Ms: successRate.trusted ? (rows[0]?.p50_ms ?? null) : null };
+}
+
+/** 全平台 [from, to] 内已外发调用的确定失败（含超时）与结果不明（17 工作台管理员视图）。 */
+export async function platformOutcomeCounts(
+  db: Db,
+  from: Date,
+  to: Date,
+): Promise<{ failed: number; unknown: number }> {
+  // 只需要分类计数，不做分位数（CR A2：全平台大范围时避免无用的排序聚合）
+  const rows = await db.$queryRaw<{ failed: bigint; timed_out: bigint; unknown: bigint }[]>`
+    SELECT count(*) FILTER (WHERE x.cls = 'failed') AS failed,
+           count(*) FILTER (WHERE x.cls = 'timed_out') AS timed_out,
+           count(*) FILTER (WHERE x.cls = 'unknown') AS unknown
+    ${DERIVED}
+    WHERE i.attempt_count > 0 AND i.created_at >= ${from} AND i.created_at <= ${to}`;
+  const r = rows[0];
+  return { failed: num(r?.failed) + num(r?.timed_out), unknown: num(r?.unknown) };
+}

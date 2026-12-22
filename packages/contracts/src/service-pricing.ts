@@ -139,6 +139,8 @@ export interface DeveloperRewardEntry {
 export interface DeveloperRewardsView extends Paginated<DeveloperRewardEntry> {
   balance: number;
   totalGranted: number;
+  /** 17：按日期筛选时，范围内的发放合计（不含冲正）；未筛选为 null */
+  grantedInRange: number | null;
 }
 
 const isoDateTime = z.iso.datetime({ offset: true, message: '必须是 ISO 8601 时间' });

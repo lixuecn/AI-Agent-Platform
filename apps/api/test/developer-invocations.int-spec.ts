@@ -145,7 +145,7 @@ describe('10 REQ-004 调用记录与指标', () => {
     const other = await developer(app, `inv-other-${n}@example.com`);
     const all = await other.agent.get('/api/v1/developer/invocations');
     expect(all.status).toBe(200);
-    expect(all.body).toEqual({ items: [], nextCursor: null });
+    expect(all.body).toEqual({ items: [], nextCursor: null, total: 0 });
     const targeted = await other.agent.get('/api/v1/developer/invocations').query({ agentId });
     expect(targeted.body.items).toEqual([]);
     expect((await user.agent.get('/api/v1/developer/invocations')).status).toBe(403);

@@ -66,6 +66,7 @@ export class JobsQueryService {
     const where: Prisma.JobWhereInput = { ownerId: userId };
     const and: Prisma.JobWhereInput[] = [];
     if (q.status) where.status = q.status;
+    if (q.runStatus) and.push({ currentRun: { status: q.runStatus } });
     if (q.keyword)
       and.push({
         OR: [
@@ -82,6 +83,10 @@ export class JobsQueryService {
           ...(q.to ? { lte: new Date(q.to) } : {}),
         },
       });
+    // 总数按同样的筛选条件、不含游标（17：与工作台卡片一致）
+    const total = await this.db.job.count({
+      where: and.length ? { ...where, AND: [...and] } : where,
+    });
     if (cursor)
       and.push({
         OR: [
@@ -126,6 +131,7 @@ export class JobsQueryService {
               'base64url',
             )
           : null,
+      total,
     };
   }
 

@@ -25,6 +25,7 @@ import { Register } from './pages/auth/Register';
 import { ResetPassword } from './pages/auth/ResetPassword';
 import { ComingSoon } from './pages/ComingSoon';
 import { Credits } from './pages/Credits';
+import { Dashboard } from './pages/dashboard/Dashboard';
 import { Home } from './pages/Home';
 import { JobDetail } from './pages/jobs/JobDetail';
 import { RunDetail } from './pages/runs/RunDetail';
@@ -51,6 +52,7 @@ export const routes: RouteObject[] = [
       { path: '/register', element: <Register /> },
       { path: '/forgot-password', element: <ForgotPassword /> },
       { path: '/reset-password', element: <ResetPassword /> },
+      { path: '/dashboard', element: guard({ auth: true }, <Dashboard />) },
       { path: '/account/profile', element: guard({ auth: true }, <Profile />) },
       { path: '/account/credits', element: guard({ auth: true }, <Credits />) },
       { path: '/developer', element: guard({ auth: true }, <DeveloperCenter />) },
