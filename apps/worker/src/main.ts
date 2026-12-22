@@ -15,6 +15,7 @@ import {
 } from './queues/agent-health.js';
 import { startExecution } from './queues/execution.js';
 import { startMetricsRollup } from './queues/agent-metrics.js';
+import { startEventsRetention } from './queues/events-retention.js';
 import { createSmokeProcessor } from './queues/system-smoke.js';
 import { installShutdown } from './shutdown.js';
 
@@ -105,6 +106,8 @@ async function main(): Promise<void> {
 
   // 10：调用指标按小时回算（每 METRICS_ROLLUP_MS 一次，单并发）
   closers.push(...(await startMetricsRollup(prisma, redis, logger)));
+  // 14：运行事件保留清理（每日）
+  closers.push(...(await startEventsRetention(prisma, redis, logger)));
 
   // 13：Outbox 派发、调用执行、异步轮询与恢复核对
   const wrapper = config.CREDENTIALS_MASTER_KEY
@@ -140,6 +143,7 @@ async function main(): Promise<void> {
     {
       db: prisma,
       gateway,
+      client,
       storage: createStorageDriver(config),
       logger,
       attachmentKey: config.CREDENTIALS_MASTER_KEY
@@ -150,6 +154,7 @@ async function main(): Promise<void> {
     {
       dispatchConcurrency: config.AGENT_DISPATCH_CONCURRENCY,
       statusConcurrency: config.AGENT_STATUS_CONCURRENCY,
+      artifactConcurrency: config.ARTIFACT_INGEST_CONCURRENCY,
       workerConnection: redis,
       producerConnection: producer,
     },

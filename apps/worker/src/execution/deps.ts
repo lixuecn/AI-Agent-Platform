@@ -1,4 +1,4 @@
-import type { AgentGateway, GatewayTarget } from '@agent-studio/agent-gateway';
+import type { AgentGateway, GatewayTarget, SafeHttpClient } from '@agent-studio/agent-gateway';
 import type { StorageDriver } from '@agent-studio/contracts';
 import type { PrismaClient } from '@agent-studio/database';
 import type { Logger } from 'pino';
@@ -7,12 +7,16 @@ import type { Logger } from 'pino';
 export interface ExecDeps {
   db: PrismaClient;
   gateway: AgentGateway;
+  /** 09 受控出站客户端：14 产物隔离下载（与网关共用同一策略） */
+  client: SafeHttpClient;
   storage: StorageDriver;
   logger: Logger;
   /** 附件签名密钥（由凭据主密钥派生）；未配置时有附件的任务无法外发 */
   attachmentKey: Buffer | null;
   /** 外部 Agent 可访问的平台 API 地址（附件读取） */
   publicApiBaseUrl: string;
+  /** 事件事务提交后发布 Run 通知（14 SSE）；失败只告警，订阅方按序号补拉 */
+  notify?: (runId: string) => Promise<void>;
 }
 
 interface VersionRow {

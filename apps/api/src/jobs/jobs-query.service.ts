@@ -18,6 +18,7 @@ import {
 import type { Prisma } from '@agent-studio/database';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
+import { ARTIFACT_VIEW_SELECT, artifactView } from '../delivery/artifacts.service.js';
 
 const notFound = () => new AppException(ErrorCode.NOT_FOUND, '资源不存在');
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -198,24 +199,35 @@ export class JobsQueryService {
   }
 
   async run(userId: string, runId: string): Promise<RunView> {
-    const run = await this.db.run.findUnique({
-      where: { id: runId },
-      include: {
-        job: { select: { ownerId: true } },
-        quote: { select: { total: true } },
-        hold: true,
-        events: { orderBy: { seq: 'asc' }, take: 500 },
-        nodeRuns: {
-          orderBy: { createdAt: 'asc' },
+    // 快照在同一可重复读事务内读取（14 CR I-01）：状态、节点、事件与 lastSeq 来自同一时间点
+    const run = await this.db.$transaction(
+      (tx) =>
+        tx.run.findUnique({
+          where: { id: runId },
           include: {
-            assignment: {
-              include: { subtask: true, agentVersion: { include: { agent: true } } },
+            job: { select: { ownerId: true } },
+            quote: { select: { total: true } },
+            hold: true,
+            // 快照只带最近 500 条事件；更早的历史由 SSE 从头补齐（14 REQ-003）
+            events: { orderBy: { seq: 'desc' }, take: 500 },
+            artifacts: {
+              where: { scanStatus: 'CLEAN' },
+              orderBy: [{ nodeRunId: 'asc' }, { ordinal: 'asc' }],
+              select: ARTIFACT_VIEW_SELECT,
             },
-            invocation: { include: { attempts: { orderBy: { attemptNo: 'asc' } } } },
+            nodeRuns: {
+              orderBy: { createdAt: 'asc' },
+              include: {
+                assignment: {
+                  include: { subtask: true, agentVersion: { include: { agent: true } } },
+                },
+                invocation: { include: { attempts: { orderBy: { attemptNo: 'asc' } } } },
+              },
+            },
           },
-        },
-      },
-    });
+        }),
+      { isolationLevel: 'RepeatableRead' },
+    );
     if (!run || run.job.ownerId !== userId) throw notFound();
     const settled = run.hold.status === 'SETTLED' ? (run.hold.consumed ?? 0) : 0;
     return {
@@ -251,14 +263,18 @@ export class JobsQueryService {
           version: av.version,
           status: n.status as NodeRunStatus,
           outputText: n.outputText,
-          // 产物 URL 只交给 14 入库，不对用户展示
-          artifacts: ((n.artifacts as Record<string, unknown>[]) ?? []).map((a) => ({
-            type: String(a.type ?? ''),
-            mimeType: String(a.mimeType ?? ''),
-            name: typeof a.name === 'string' ? a.name : null,
-            size: typeof a.size === 'number' ? a.size : null,
-          })),
+          // 只列已入库（CLEAN）的产物；服务方的原始描述（地址、未清洗的名称）不对用户展示（14 CR I-08）
+          artifacts: run.artifacts
+            .filter((a) => a.nodeRun.nodeKey === n.nodeKey)
+            .map((a) => ({
+              type: a.mimeType!.startsWith('image/') ? 'image' : 'file',
+              mimeType: a.mimeType!,
+              name: a.name,
+              size: a.size,
+            })),
           simulated: n.simulated,
+          processingArtifacts:
+            inv?.status === 'SUCCEEDED' && ['RUNNING', 'WAITING_EXTERNAL'].includes(n.status),
           errorCode: n.errorCode,
           errorMessage: n.errorMessage,
           startedAt: iso(n.startedAt),
@@ -283,12 +299,16 @@ export class JobsQueryService {
             : null,
         };
       }),
-      events: run.events.map((e) => ({
-        seq: e.seq,
-        type: e.type as RunEventType,
-        payload: e.payload as RunEventPayload,
-        createdAt: e.createdAt.toISOString(),
-      })),
+      events: run.events
+        .map((e) => ({
+          seq: e.seq,
+          type: e.type as RunEventType,
+          payload: e.payload as RunEventPayload,
+          createdAt: e.createdAt.toISOString(),
+        }))
+        .reverse(),
+      lastSeq: run.lastEventSeq,
+      artifacts: run.artifacts.map(artifactView),
     };
   }
 }

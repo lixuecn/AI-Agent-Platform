@@ -4,13 +4,11 @@ import {
   type CreateJobRequest,
   type CreateJobResponse,
   IDEMPOTENCY_HEADER,
-  isRunTerminal,
   type JobDetailView,
   type JobListView,
   type JobStatus,
   type QuoteRequest,
   type QuoteView,
-  type RunView,
 } from '@agent-studio/contracts';
 import { api } from '../../lib/api-client';
 import { qs } from '../credits/api';
@@ -35,23 +33,13 @@ export function useJobList(f: JobFilters) {
 
 const ACTIVE: JobStatus[] = ['QUEUED', 'RUNNING'];
 
-/** 任务详情：未结束时每 3 秒刷新（实时推送见 14）。 */
+/** 任务详情：未结束时每 3 秒刷新兜底；当前执行的实时事件到达时也会刷新（14 useLiveRun）。 */
 export function useJob(id: string) {
   return useQuery({
     queryKey: [...JOBS_KEY, 'detail', id] as const,
     queryFn: () => api.get<JobDetailView>(`/jobs/${encodeURIComponent(id)}`),
     retry: false,
     refetchInterval: (q) => (q.state.data && ACTIVE.includes(q.state.data.status) ? 3000 : false),
-  });
-}
-
-export function useRun(id: string | null | undefined) {
-  return useQuery({
-    queryKey: [...JOBS_KEY, 'run', id] as const,
-    queryFn: () => api.get<RunView>(`/runs/${encodeURIComponent(id!)}`),
-    enabled: !!id,
-    retry: false,
-    refetchInterval: (q) => (q.state.data && !isRunTerminal(q.state.data.status) ? 3000 : false),
   });
 }
 

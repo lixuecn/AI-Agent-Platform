@@ -1,7 +1,8 @@
 import type { InvocationFailure, InvocationSucceeded } from '@agent-studio/agent-gateway';
-import { JOB_LIMITS } from '@agent-studio/contracts';
+import { ARTIFACT_LIMITS, JOB_LIMITS } from '@agent-studio/contracts';
 import { generateKey } from '@agent-studio/agent-runtime';
 import { type Prisma, runs, type TransactionClient } from '@agent-studio/database';
+import { sanitizeFilename } from '@agent-studio/tools';
 import { LeaseError, releaseLease, releaseReconciledLease } from '@agent-studio/service-governance';
 import type { ExecDeps } from './deps.js';
 
@@ -109,8 +110,11 @@ interface InvRef {
 }
 
 /**
- * 成功：调用与节点成功、产物交给 14 入库、释放占用；单节点 Run 成功、任务待验收（冻结保持到验收）。
- * 已请求取消的 Run 以取消收尾，结果保留为记录、不计费（待确认 3）。
+ * 成功：调用成功、释放占用。
+ * - 没有产物：节点成功；单节点 Run 成功、任务待验收（冻结保持到验收）。
+ * - 有产物（14 REQ-001.01）：节点保持执行中（子状态“产物处理中”），写入产物记录（PENDING，不可见）并投递 artifact-ingest；
+ *   全部入库成功后才推进节点与 Run（见 artifacts.ts）。超过数量上限直接按产物被拒处理（节点失败、不计费）。
+ * 已请求取消的 Run 以取消收尾，结果保留为记录、不计费（待确认 3），产物不再入库。
  * 调用已是终态（例如已判定为未知或失败）时只记录为迟到结果，不改变状态（REQ-004）。
  */
 export async function completeSuccess(
@@ -119,7 +123,7 @@ export async function completeSuccess(
   inv: InvRef,
   out: PreparedOutput,
   expect: Expect = {},
-): Promise<'succeeded' | 'cancelled' | 'late'> {
+): Promise<'succeeded' | 'processing' | 'failed' | 'cancelled' | 'late'> {
   const now = new Date();
   const ok = await runs.transition(
     tx,
@@ -133,29 +137,92 @@ export async function completeSuccess(
     await recordLate(tx, run.id, inv.id, { kind: 'succeeded', simulated: out.simulated });
     return 'late';
   }
-  await runs.transition(tx, 'nodeRun', inv.nodeRunId, 'SUCCEEDED', {
-    finishedAt: now,
+  await releaseAnyLease(tx, inv.id, inv.leaseFence);
+  const outputs = {
     outputText: out.outputText,
     outputKey: out.outputKey,
     output: out.output,
     artifacts: out.artifacts,
     simulated: out.simulated,
-  });
-  await runs.appendRunEvent(tx, run.id, 'node.completed', { nodeId: inv.nodeKey });
-  if (Array.isArray(out.artifacts) && out.artifacts.length > 0)
-    await runs.enqueueOutbox(
-      tx,
-      'artifact-ingest',
-      { kind: 'artifact-ingest', nodeRunId: inv.nodeRunId },
-      `artifact:${inv.nodeRunId}`,
-    );
-  await releaseAnyLease(tx, inv.id, inv.leaseFence);
-  if (run.status === 'CANCEL_REQUESTED') {
-    await runs.cancelRun(tx, run);
-    return 'cancelled';
+  };
+  const declared = Array.isArray(out.artifacts)
+    ? (out.artifacts as unknown as DeclaredArtifact[])
+    : [];
+  if (declared.length === 0 || run.status === 'CANCEL_REQUESTED') {
+    await runs.transition(tx, 'nodeRun', inv.nodeRunId, 'SUCCEEDED', {
+      finishedAt: now,
+      ...outputs,
+    });
+    await runs.appendRunEvent(tx, run.id, 'node.completed', { nodeId: inv.nodeKey });
+    if (run.status === 'CANCEL_REQUESTED') {
+      await runs.cancelRun(tx, run);
+      return 'cancelled';
+    }
+    await runs.succeedRun(tx, run);
+    return 'succeeded';
   }
-  await runs.succeedRun(tx, run);
-  return 'succeeded';
+  await tx.nodeRun.update({ where: { id: inv.nodeRunId }, data: outputs });
+  if (declared.length > ARTIFACT_LIMITS.maxPerInvocation) {
+    await runs.failRun(tx, run, {
+      errorCode: 'ARTIFACT_REJECTED',
+      message: `产物数量 ${declared.length} 超过上限 ${ARTIFACT_LIMITS.maxPerInvocation}`,
+    });
+    return 'failed';
+  }
+  const { agentVersionId } = await tx.agentInvocation.findUniqueOrThrow({
+    where: { id: inv.id },
+    select: { agentVersionId: true },
+  });
+  await tx.artifact.createMany({
+    data: declared.map((a, ordinal) => ({
+      ownerId: run.ownerId,
+      runId: run.id,
+      nodeRunId: inv.nodeRunId,
+      invocationId: inv.id,
+      ordinal,
+      sourceAgentVersionId: agentVersionId,
+      declaredType: a.type,
+      declaredMime: a.mimeType,
+      name: artifactName(a, ordinal),
+      sourceUrl: a.url,
+    })),
+    skipDuplicates: true,
+  });
+  await runs.appendRunEvent(tx, run.id, 'node.artifacts_processing', {
+    nodeId: inv.nodeKey,
+    count: declared.length,
+  });
+  await runs.enqueueOutbox(
+    tx,
+    'artifact-ingest',
+    { kind: 'artifact-ingest', nodeRunId: inv.nodeRunId },
+    `artifact:${inv.nodeRunId}`,
+  );
+  return 'processing';
+}
+
+interface DeclaredArtifact {
+  type: string;
+  mimeType: string;
+  url: string;
+  name?: string;
+}
+
+const EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/csv': 'csv',
+  'application/json': 'json',
+  'application/pdf': 'pdf',
+};
+
+/** 产物文件名：服务方给的名字只取文件名部分并清洗（不可信），没有时按序号与类型生成。 */
+export function artifactName(a: { name?: string; mimeType: string }, ordinal: number): string {
+  const fallback = `artifact-${ordinal + 1}.${EXT[a.mimeType.split(';')[0]!.trim().toLowerCase()] ?? 'bin'}`;
+  return a.name ? sanitizeFilename(a.name, fallback) : fallback;
 }
 
 /** 失败（确定未交付）：调用失败、释放占用；Run 失败并全部释放冻结（已请求取消的以取消收尾）。 */

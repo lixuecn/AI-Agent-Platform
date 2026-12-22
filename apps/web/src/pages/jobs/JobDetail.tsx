@@ -1,173 +1,30 @@
-import {
-  Alert,
-  Button,
-  Card,
-  Descriptions,
-  Flex,
-  Popconfirm,
-  Table,
-  Tag,
-  Timeline,
-  Typography,
-} from 'antd';
+import { Alert, Button, Card, Descriptions, Flex, Popconfirm, Table, Tag, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import type { NodeRunView, QuoteView, RunView } from '@agent-studio/contracts';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import type { QuoteView, RunView } from '@agent-studio/contracts';
 import { ErrorState, Loading } from '../../components/state';
 import {
   newIdempotencyKey,
   requestRetryQuote,
   useCancelRun,
   useJob,
-  useRun,
 } from '../../features/jobs/api';
-import {
-  EVENT_LABELS,
-  HOLD_STATUS_LABELS,
-  INVOCATION_STATUS_LABELS,
-  jobStatusTag,
-  NODE_STATUS_LABELS,
-  RUN_STATUS_COLORS,
-  RUN_STATUS_LABELS,
-} from '../../features/jobs/labels';
+import { jobStatusTag, RUN_STATUS_COLORS, RUN_STATUS_LABELS } from '../../features/jobs/labels';
+import { LiveRunPanel } from '../../features/runs/LiveRunPanel';
+import { useLiveRun } from '../../features/runs/useLiveRun';
 import { QuoteConfirm } from '../../features/jobs/QuoteConfirm';
 import { ApiError } from '../../lib/api-client';
 import { usePageTitle } from '../../lib/use-page-title';
 
 const time = (t: string | null) => (t ? dayjs(t).format('YYYY-MM-DD HH:mm:ss') : '—');
 
-function NodeCard({ n }: { n: NodeRunView }) {
-  const inv = n.invocation;
-  return (
-    <Card
-      size="small"
-      title={`${n.agentName} v${n.version}`}
-      extra={<Tag>{NODE_STATUS_LABELS[n.status]}</Tag>}
-    >
-      <Flex vertical gap={8}>
-        {n.errorMessage && (
-          <Alert type="error" showIcon message={n.errorMessage} description={n.errorCode} />
-        )}
-        {n.outputText !== null && (
-          <div>
-            <Typography.Text type="secondary">
-              结果{n.simulated ? '（模拟结果）' : ''}：
-            </Typography.Text>
-            <Typography.Paragraph
-              style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}
-              data-testid="node-output"
-            >
-              {n.outputText}
-            </Typography.Paragraph>
-          </div>
-        )}
-        {n.artifacts.length > 0 && (
-          <Typography.Text type="secondary">
-            产物 {n.artifacts.length} 个（入库后可查看，见 14）
-          </Typography.Text>
-        )}
-        {inv && (
-          <Table
-            size="small"
-            rowKey="attemptNo"
-            pagination={false}
-            dataSource={inv.attempts}
-            title={() => (
-              <span>
-                调用：{INVOCATION_STATUS_LABELS[inv.status]}
-                {inv.externalTaskId
-                  ? `，外部任务 ${inv.externalTaskId}，已查询 ${inv.pollCount} 次`
-                  : ''}
-              </span>
-            )}
-            columns={[
-              { title: '尝试', dataIndex: 'attemptNo', width: 60 },
-              {
-                title: 'HTTP',
-                dataIndex: 'statusCode',
-                width: 70,
-                render: (s: number | null) => s ?? '—',
-              },
-              { title: '错误', dataIndex: 'errorCode', render: (c: string | null) => c ?? '—' },
-              {
-                title: '耗时',
-                dataIndex: 'latencyMs',
-                width: 90,
-                render: (ms: number | null) => (ms === null ? '—' : `${ms} ms`),
-              },
-              { title: '开始', dataIndex: 'startedAt', width: 170, render: time },
-            ]}
-          />
-        )}
-      </Flex>
-    </Card>
-  );
-}
-
-function RunPanel({ run }: { run: RunView }) {
-  return (
-    <Flex vertical gap={12}>
-      {run.externalMayStillRun && (
-        <Alert
-          type="warning"
-          showIcon
-          message="已请求取消：服务方可能仍在执行，核对到最终状态后取消并退回冻结积分"
-        />
-      )}
-      {run.status === 'UNKNOWN_OUTCOME' && (
-        <Alert
-          type="warning"
-          showIcon
-          message="结果不明：平台无法确认服务方是否已执行，冻结积分保持，等待人工核对"
-        />
-      )}
-      <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}>
-        <Descriptions.Item label="执行状态">
-          <Tag color={RUN_STATUS_COLORS[run.status]}>{RUN_STATUS_LABELS[run.status]}</Tag>
-        </Descriptions.Item>
-        <Descriptions.Item label="第几次执行">{run.runNo}</Descriptions.Item>
-        <Descriptions.Item label="报价合计">{run.cost.quotedTotal} 积分</Descriptions.Item>
-        <Descriptions.Item label="冻结">
-          {run.cost.held} 积分（{HOLD_STATUS_LABELS[run.cost.holdStatus] ?? run.cost.holdStatus}）
-        </Descriptions.Item>
-        <Descriptions.Item label="已结算">{run.cost.settled} 积分</Descriptions.Item>
-        <Descriptions.Item label="已退回">{run.cost.released} 积分</Descriptions.Item>
-        {run.errorMessage && (
-          <Descriptions.Item label="错误" span={2}>
-            {run.errorMessage}（{run.errorCode}）
-          </Descriptions.Item>
-        )}
-      </Descriptions>
-      {run.nodes.map((n) => (
-        <NodeCard key={n.id} n={n} />
-      ))}
-      <Card size="small" title="事件">
-        <Timeline
-          items={run.events.map((e) => ({
-            key: e.seq,
-            children: (
-              <span>
-                {EVENT_LABELS[e.type] ?? e.type}
-                {e.payload.message ? `：${e.payload.message}` : ''}
-                <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
-                  {time(e.createdAt)}
-                </Typography.Text>
-              </span>
-            ),
-          }))}
-        />
-      </Card>
-    </Flex>
-  );
-}
-
-/** 任务详情基础版（13 REQ-014.02；实时推送与产物见 14）。 */
+/** 任务详情（13 REQ-014.02；当前执行实时推送、日志与产物见 14 REQ-004/005）。 */
 export function JobDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const job = useJob(id);
-  const run = useRun(job.data?.currentRunId);
+  const { run, events, stream } = useLiveRun(job.data?.currentRunId, id);
   const cancel = useCancelRun(id);
   const [retryQuote, setRetryQuote] = useState<QuoteView | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -276,7 +133,12 @@ export function JobDetail() {
             pagination={false}
             dataSource={j.runs}
             columns={[
-              { title: '次数', dataIndex: 'runNo', width: 70 },
+              {
+                title: '次数',
+                dataIndex: 'runNo',
+                width: 70,
+                render: (no: number, r: { id: string }) => <Link to={`/runs/${r.id}`}>{no}</Link>,
+              },
               {
                 title: '状态',
                 dataIndex: 'status',
@@ -296,7 +158,7 @@ export function JobDetail() {
         ) : run.error ? (
           <ErrorState error={run.error} onRetry={() => void run.refetch()} />
         ) : run.data ? (
-          <RunPanel run={run.data} />
+          <LiveRunPanel run={run.data} events={events} stream={stream} />
         ) : null}
       </Card>
     </Flex>

@@ -137,6 +137,7 @@ export function makeDeps(
   return {
     db,
     gateway,
+    client,
     storage: new LocalStorageDriver(storageDir),
     logger: pino({ level: 'silent' }),
     attachmentKey: attachmentUrlKey(MASTER),

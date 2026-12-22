@@ -423,3 +423,20 @@ textarea.code-input {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 13px;
 }
+
+/* 14：外部文本与产物预览（只读展示，不执行） */
+.safe-markdown {
+  overflow-wrap: anywhere;
+}
+.safe-markdown pre,
+.artifact-text {
+  max-height: 480px;
+  overflow: auto;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.08);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

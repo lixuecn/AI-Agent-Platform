@@ -17,6 +17,8 @@ const schema = z.object({
   /** 13 调用执行并发（每个 Worker 进程）；0 表示不消费该队列 */
   AGENT_DISPATCH_CONCURRENCY: z.coerce.number().int().min(0).default(5),
   AGENT_STATUS_CONCURRENCY: z.coerce.number().int().min(0).default(5),
+  /** 14 产物下载入库并发 */
+  ARTIFACT_INGEST_CONCURRENCY: z.coerce.number().int().min(0).default(2),
   /** 08 凭据主密钥（与 API 相同）：调用时解密服务凭据；同时派生附件签名密钥 */
   CREDENTIALS_MASTER_KEY: z.string().min(1).optional(),
   /** 外部 Agent 可访问的平台 API 地址（附件短期读取地址的前缀） */

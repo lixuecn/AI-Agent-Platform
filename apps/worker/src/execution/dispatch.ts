@@ -56,6 +56,7 @@ export type DispatchResult =
   | 'cancelled'
   | 'failed'
   | 'succeeded'
+  | 'processing'
   | 'accepted'
   | 'retry'
   | 'unknown'
@@ -355,6 +356,8 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
     return 'sent' as const;
   });
   if (started !== 'sent') return started;
+  // 已发出的事件立即通知（14 CR I-07）：不必等整个调用结束，在线页面 2 秒内可见
+  await deps.notify?.(node.runId);
 
   // 调用（09）：只发送用户确认过的接收方与附件。在途期间心跳续租，续租失败说明已失去所有权
   const t0 = Date.now();

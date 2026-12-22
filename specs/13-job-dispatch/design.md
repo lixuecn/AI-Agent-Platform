@@ -20,7 +20,7 @@
 
 ## 分阶段交付
 
-- 产物下载入库、SSE 推送：[14](../14-realtime-artifacts/requirements.md)。本目录保存产物描述（URL 不对用户展示）并写入 `artifact-ingest` Outbox；节点在同步结果到达时即置 SUCCEEDED，“产物入库后再置 SUCCEEDED”由 14 接管。`settlement` 队列只建立队列名，消费者在 16。
+- 产物下载入库、SSE 推送：[14](../14-realtime-artifacts/requirements.md)。本目录保存产物描述（URL 不对用户展示）并写入 `artifact-ingest` Outbox；节点在同步结果到达时即置 SUCCEEDED，“产物入库后再置 SUCCEEDED”由 14 接管（14 已实现：有产物时节点保持处理中，入库完成后才推进节点与 Run，见 [14 design](../14-realtime-artifacts/design.md) 差异 1–5）。`settlement` 队列只建立队列名，消费者在 16。
 - 验收、结算、奖励：[16](../16-acceptance-reviews/requirements.md)。Run 成功后任务进入“待验收”，冻结保持。
 - 未知结果的人工核对入口：[18](../18-admin-console/requirements.md)。
 

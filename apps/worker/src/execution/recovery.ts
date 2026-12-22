@@ -20,6 +20,8 @@ export interface RecoveryReport {
   released: number;
   redispatched: number;
   repolled: number;
+  /** 14：补投丢失的产物入库 */
+  reingested: number;
   cancelled: number;
   expiredQuotes: number;
   orphans: number;
@@ -31,7 +33,7 @@ export interface RecoveryReport {
  * 恢复与核对（13 DES-007，REQ-010）。每 15 秒：
  * 1. 过期租约转为待核对，再按调用状态核对：发出后无结果（Worker 中断）→ 支持幂等且未用尽次数时同键重放，
  *    否则结果不明；已终态 → 释放占用；尚未发出 → 释放并重新派发。
- * 2. 补投丢失的派发与轮询任务（排期已到但长时间未处理）。
+ * 2. 补投丢失的派发与轮询任务（排期已到但长时间未处理），以及长时间未处理完的产物入库（14）。
  * 3. 已请求取消且没有在途调用的 Run 以取消收尾。
  * 4. 清理：过期报价标记、过期幂等记录、24 小时未关联任务的附件。
  */
@@ -43,6 +45,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     released: 0,
     redispatched: 0,
     repolled: 0,
+    reingested: 0,
     cancelled: 0,
     expiredQuotes: 0,
     orphans: 0,
@@ -241,6 +244,49 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
       `status:${w.id}:${pollNo}:rec:${now}`,
     );
     report.repolled += 1;
+  }
+
+  // 补投丢失的产物入库（14）：调用已成功、节点仍在处理中，且
+  // - 有待处理产物长时间没有进展、当前无人领取（处理者中断或任务丢失），或
+  // - 已没有待处理产物但节点未推进（兜底：入库后收尾未完成，CR B-01）；最近有入库任务时不补投
+  const ingesting = await db.nodeRun.findMany({
+    where: {
+      status: { in: ['RUNNING', 'WAITING_EXTERNAL'] },
+      invocation: { status: 'SUCCEEDED' },
+      OR: [
+        {
+          artifactRows: {
+            some: {
+              scanStatus: 'PENDING',
+              updatedAt: { lt: lostBefore },
+              OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date(now) } }],
+            },
+          },
+        },
+        {
+          updatedAt: { lt: lostBefore },
+          artifactRows: { some: {}, none: { scanStatus: 'PENDING' } },
+        },
+      ],
+    },
+    select: { id: true },
+    take: 200,
+  });
+  for (const n of ingesting) {
+    const recent = await db.outboxEvent.count({
+      where: {
+        dedupKey: { startsWith: `artifact:${n.id}` },
+        OR: [{ status: 'PENDING' }, { createdAt: { gt: lostBefore } }],
+      },
+    });
+    if (recent > 0) continue;
+    await runs.enqueueOutbox(
+      db,
+      'artifact-ingest',
+      { kind: 'artifact-ingest', nodeRunId: n.id },
+      `artifact:${n.id}:rec:${now}`,
+    );
+    report.reingested += 1;
   }
 
   // 3. 已请求取消、没有在途调用的 Run

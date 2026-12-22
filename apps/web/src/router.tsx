@@ -26,6 +26,7 @@ import { ComingSoon } from './pages/ComingSoon';
 import { Credits } from './pages/Credits';
 import { Home } from './pages/Home';
 import { JobDetail } from './pages/jobs/JobDetail';
+import { RunDetail } from './pages/runs/RunDetail';
 import { JobList } from './pages/jobs/JobList';
 import { NewJob } from './pages/jobs/NewJob';
 import { AgentDetail } from './pages/market/AgentDetail';
@@ -57,6 +58,7 @@ export const routes: RouteObject[] = [
       { path: JOB_ROUTES.list, element: guard({ auth: true }, <JobList />) },
       { path: JOB_ROUTES.create, element: guard({ auth: true }, <NewJob />) },
       { path: JOB_ROUTES.detail, element: guard({ auth: true }, <JobDetail />) },
+      { path: JOB_ROUTES.run, element: guard({ auth: true }, <RunDetail />) },
       ...[
         { path: DEVELOPER_AGENT_ROUTES.list, page: <AgentList /> },
         { path: DEVELOPER_AGENT_ROUTES.register, page: <RegisterAgent /> },

@@ -28,6 +28,11 @@ let server: http.Server;
 let base: string;
 beforeAll(async () => {
   server = http.createServer((req, res) => {
+    if (req.url === '/busy.png') {
+      res.writeHead(503);
+      res.end();
+      return;
+    }
     const f = FILES[req.url ?? ''];
     if (f === undefined) {
       res.writeHead(404);
@@ -140,6 +145,26 @@ describe('09 REQ-005 产物隔离下载', () => {
         }),
       ),
     ).toBe('DOWNLOAD_FAILED');
+  });
+
+  it('14 REQ-001.03：连接失败、HTTP 5xx 可重试；404、地址被拒不可重试', async () => {
+    const opts = { allowedTypes: all, declaredType: 'image' as const, declaredMime: 'image/png' };
+    const errOf = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: unknown) => e as ArtifactRejectedError,
+      );
+    expect((await errOf(downloadArtifact(dev, `${base}/busy.png`, opts)))?.retryable).toBe(true);
+    expect((await errOf(downloadArtifact(dev, 'http://127.0.0.1:1/x.png', opts)))?.retryable).toBe(
+      true,
+    );
+    expect((await errOf(downloadArtifact(dev, `${base}/missing.png`, opts)))?.retryable).toBe(
+      false,
+    );
+    const prod = new SafeHttpClient({ policy: SECURE_POLICY });
+    expect((await errOf(downloadArtifact(prod, 'https://10.0.0.8/x.png', opts)))?.retryable).toBe(
+      false,
+    );
   });
 
   it('文本与文件：UTF-8 文本、PDF、JSON 通过；文本里是 HTML、JSON 不合法、文本声明却是二进制都拒绝', async () => {

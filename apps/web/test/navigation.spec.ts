@@ -49,7 +49,16 @@ describe('06 REQ-006 主导航', () => {
 
   it('13：/jobs、/jobs/new、/jobs/:id 是真实页面（需要登录），不再是占位路由', () => {
     expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/jobs'))).toBe(false);
-    expect(JOB_ROUTES).toEqual({ list: '/jobs', create: '/jobs/new', detail: '/jobs/:id' });
+    expect(JOB_ROUTES).toEqual({
+      list: '/jobs',
+      create: '/jobs/new',
+      detail: '/jobs/:id',
+      run: '/runs/:id',
+    });
     expect(NAV_ITEMS.find((i) => i.path === '/jobs')?.auth).toBe(true);
+  });
+
+  it('14：/runs/:id 是真实页面，不是占位路由', () => {
+    expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/runs'))).toBe(false);
   });
 });

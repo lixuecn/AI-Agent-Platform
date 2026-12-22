@@ -37,6 +37,8 @@ export const ErrorCode = {
   IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
   QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
   INVALID_STATE: 'INVALID_STATE',
+  // 14
+  ARTIFACT_GONE: 'ARTIFACT_GONE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -74,6 +76,7 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   IDEMPOTENCY_CONFLICT: 409,
   QUOTA_EXCEEDED: 429,
   INVALID_STATE: 409,
+  ARTIFACT_GONE: 410,
 };
 
 export interface ErrorDetail {

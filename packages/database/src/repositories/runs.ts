@@ -139,6 +139,17 @@ async function closeOpenNodes(tx: Tx, runId: string, to: 'FAILED' | 'CANCELLED',
         ...(f ? { errorCode: f.errorCode, message: f.message } : {}),
       });
   }
+  // 14：节点结束时作废尚未入库的产物（任何取消、失败路径都覆盖，包括恢复器；CR 第 2 轮 S-01）
+  if (open.length)
+    await tx.artifact.updateMany({
+      where: { nodeRunId: { in: open.map((n) => n.id) }, scanStatus: 'PENDING' },
+      data: {
+        scanStatus: 'REJECTED',
+        rejectCode: 'NODE_CLOSED',
+        rejectMessage: '节点已结束或已取消，产物未入库',
+        leaseUntil: null,
+      },
+    });
 }
 
 /** 释放冻结并记事件：失败（平台或服务方原因）与取消都不收费（FR-14：未交付不收费）。 */

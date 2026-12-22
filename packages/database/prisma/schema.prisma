@@ -62,6 +62,7 @@ model User {
   jobs              Job[]
   attachments       Attachment[]
   idempotencyKeys   IdempotencyRecord[]
+  artifacts         Artifact[]
 
   @@map("users")
 }
@@ -417,6 +418,7 @@ model AgentVersion {
   quoteItems   QuoteItem[]
   assignments  TaskAssignment[]
   invocations  AgentInvocation[]
+  artifacts    Artifact[]
 
   @@unique([agentId, version])
   @@index([agentId, status])
@@ -812,6 +814,13 @@ enum AssignmentStatus {
   CANCELLED
 }
 
+/// 14 产物扫描状态：PENDING 入库中（不可见）、CLEAN 可交付、REJECTED 已拒绝（不可见）
+enum ArtifactScanStatus {
+  PENDING
+  CLEAN
+  REJECTED
+}
+
 enum OutboxStatus {
   PENDING
   SENT
@@ -967,9 +976,12 @@ model Run {
   nodeRuns    NodeRun[]
   events      RunEvent[]
   consent     DataConsent?
+  artifacts   Artifact[]
 
   @@unique([jobId, runNo])
   @@index([status, updatedAt])
+  /// 14 事件保留清理按终态时间扫描
+  @@index([finishedAt])
   @@map("runs")
 }
 
@@ -995,9 +1007,10 @@ model NodeRun {
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  run        Run              @relation(fields: [runId], references: [id], onDelete: Restrict)
-  assignment TaskAssignment   @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
-  invocation AgentInvocation?
+  run          Run              @relation(fields: [runId], references: [id], onDelete: Restrict)
+  assignment   TaskAssignment   @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  invocation   AgentInvocation?
+  artifactRows Artifact[]
 
   @@unique([runId, nodeKey])
   @@index([status, updatedAt])
@@ -1006,41 +1019,42 @@ model NodeRun {
 
 /// 外部调用（REQ-006）：调用前持久化；幂等键 = invocationId，所有尝试不变。
 model AgentInvocation {
-  id              String           @id @default(uuid()) @db.Uuid
-  nodeRunId       String           @unique @map("node_run_id") @db.Uuid
-  agentId         String           @map("agent_id") @db.Uuid
-  agentVersionId  String           @map("agent_version_id") @db.Uuid
-  idempotencyKey  String           @unique @map("idempotency_key")
-  inputDigest     String           @map("input_digest")
-  status          InvocationStatus @default(PREPARED)
-  externalTaskId  String?          @map("external_task_id")
+  id                  String           @id @default(uuid()) @db.Uuid
+  nodeRunId           String           @unique @map("node_run_id") @db.Uuid
+  agentId             String           @map("agent_id") @db.Uuid
+  agentVersionId      String           @map("agent_version_id") @db.Uuid
+  idempotencyKey      String           @unique @map("idempotency_key")
+  inputDigest         String           @map("input_digest")
+  status              InvocationStatus @default(PREPARED)
+  externalTaskId      String?          @map("external_task_id")
   /// 当前持有并发租约的 fencing token：写入以它为条件，旧持有者的写入被拒绝
-  leaseFence      BigInt?          @map("lease_fence")
-  attemptCount    Int              @default(0) @map("attempt_count")
+  leaseFence          BigInt?          @map("lease_fence")
+  attemptCount        Int              @default(0) @map("attempt_count")
   /// 此前某次尝试可能已被对方执行（结果不明后同键重试）：之后不能按"确定未执行"释放冻结
-  mayHaveExecuted Boolean          @default(false) @map("may_have_executed")
+  mayHaveExecuted     Boolean          @default(false) @map("may_have_executed")
   /// 远端可能仍在执行的最晚时刻：每次发送按“发送时刻 + 服务超时”单调推进（13 CR 第 3 轮 N-03）
-  remoteEndAt     DateTime?        @map("remote_end_at") @db.Timestamptz(3)
+  remoteEndAt         DateTime?        @map("remote_end_at") @db.Timestamptz(3)
   /// 附件读取地址的实际签发时刻：同键重放沿用，重新签发后随之更新（13 CR 第 3 轮 N-06）
-  attachmentsSignedAt DateTime?    @map("attachments_signed_at") @db.Timestamptz(3)
-  pollCount       Int              @default(0) @map("poll_count")
-  pollAfterMs     Int?             @map("poll_after_ms")
-  nextPollAt      DateTime?        @map("next_poll_at") @db.Timestamptz(3)
-  nextRetryAt     DateTime?        @map("next_retry_at") @db.Timestamptz(3)
-  deadline        DateTime         @db.Timestamptz(3)
-  errorClass      String?          @map("error_class")
-  errorCode       String?          @map("error_code")
-  errorMessage    String?          @map("error_message")
+  attachmentsSignedAt DateTime?        @map("attachments_signed_at") @db.Timestamptz(3)
+  pollCount           Int              @default(0) @map("poll_count")
+  pollAfterMs         Int?             @map("poll_after_ms")
+  nextPollAt          DateTime?        @map("next_poll_at") @db.Timestamptz(3)
+  nextRetryAt         DateTime?        @map("next_retry_at") @db.Timestamptz(3)
+  deadline            DateTime         @db.Timestamptz(3)
+  errorClass          String?          @map("error_class")
+  errorCode           String?          @map("error_code")
+  errorMessage        String?          @map("error_message")
   /// 终态后迟到的结果只记录为观测（REQ-004）
-  lateResult      Json?            @map("late_result")
-  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  sentAt          DateTime?        @map("sent_at") @db.Timestamptz(3)
-  finishedAt      DateTime?        @map("finished_at") @db.Timestamptz(3)
-  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  lateResult          Json?            @map("late_result")
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt              DateTime?        @map("sent_at") @db.Timestamptz(3)
+  finishedAt          DateTime?        @map("finished_at") @db.Timestamptz(3)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   nodeRun      NodeRun             @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
   agentVersion AgentVersion        @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
   attempts     InvocationAttempt[]
+  artifacts    Artifact[]
 
   @@unique([agentVersionId, externalTaskId])
   @@index([status, updatedAt])
@@ -1101,6 +1115,51 @@ model Attachment {
   @@index([ownerId, createdAt])
   @@index([jobId])
   @@map("attachments")
+}
+
+/// 14 产物（REQ-001）：外部 Agent 返回的产物描述在调用成功时写入（PENDING），artifact-ingest 隔离下载、校验后存入对象存储（CLEAN）。
+/// 来源地址只供入库使用，不对用户展示；只有 CLEAN 的产物对 owner 可见。
+model Artifact {
+  id                   String             @id @default(uuid()) @db.Uuid
+  ownerId              String             @map("owner_id") @db.Uuid
+  runId                String             @map("run_id") @db.Uuid
+  nodeRunId            String             @map("node_run_id") @db.Uuid
+  invocationId         String             @map("invocation_id") @db.Uuid
+  /// 在该次调用结果 artifacts 数组中的序号（从 0 开始）：与 invocationId 一起唯一，重复投递不重复入库
+  ordinal              Int
+  sourceAgentVersionId String             @map("source_agent_version_id") @db.Uuid
+  declaredType         String             @map("declared_type")
+  declaredMime         String             @map("declared_mime")
+  /// 清洗后的文件名
+  name                 String
+  sourceUrl            String             @map("source_url")
+  scanStatus           ArtifactScanStatus @default(PENDING) @map("scan_status")
+  storageKey           String?            @unique @map("storage_key")
+  mimeType             String?            @map("mime_type")
+  size                 Int?
+  sha256               String?
+  width                Int?
+  height               Int?
+  rejectCode           String?            @map("reject_code")
+  rejectMessage        String?            @map("reject_message")
+  /// 已领取下载的次数（每次下载前原子领取，最多 3 次，14 CR I-06）
+  attempts             Int                @default(0)
+  /// 当前领取的有效期：期间其他处理者不重复下载；过期视为处理者中断
+  leaseUntil           DateTime?          @map("lease_until") @db.Timestamptz(3)
+  ingestedAt           DateTime?          @map("ingested_at") @db.Timestamptz(3)
+  createdAt            DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  owner        User            @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  run          Run             @relation(fields: [runId], references: [id], onDelete: Restrict)
+  nodeRun      NodeRun         @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
+  invocation   AgentInvocation @relation(fields: [invocationId], references: [id], onDelete: Restrict)
+  agentVersion AgentVersion    @relation(fields: [sourceAgentVersionId], references: [id], onDelete: Restrict)
+
+  @@unique([invocationId, ordinal])
+  @@index([runId, scanStatus])
+  @@index([nodeRunId])
+  @@map("artifacts")
 }
 
 /// Run 事件（REQ-011）：(run_id, seq) 严格递增，与状态更新同事务写入。
@@ -1189,4 +1248,3 @@ model MetricsRollupState {
 
   @@map("metrics_rollup_state")
 }
-

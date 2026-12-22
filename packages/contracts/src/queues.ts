@@ -13,6 +13,8 @@ export const QueueName = {
   JOB_RECOVERY: 'job-recovery',
   /** 14：产物下载入库（13 投递，14 消费） */
   ARTIFACT_INGEST: 'artifact-ingest',
+  /** 14：运行事件保留清理（每日） */
+  EVENTS_RETENTION: 'events-retention',
   /** 16：验收结算（预留） */
   SETTLEMENT: 'settlement',
   /** 15：工作流编排（预留） */

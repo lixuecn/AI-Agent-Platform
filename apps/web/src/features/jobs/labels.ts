@@ -75,6 +75,8 @@ export const EVENT_LABELS: Record<RunEventType, string> = {
   'run.unknown_outcome': '结果待核对',
   'credit.updated': '积分冻结变化',
   'invocation.late_result': '收到迟到的结果（仅记录）',
+  'node.artifacts_processing': '服务方已返回结果，产物处理中',
+  'artifact.created': '产物已入库',
 };
 
 export const HOLD_STATUS_LABELS: Record<string, string> = {

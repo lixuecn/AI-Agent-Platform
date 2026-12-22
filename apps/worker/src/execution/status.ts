@@ -11,7 +11,7 @@ const QUERY_TIMEOUT_MS = 30_000;
 const CLAIM_GRACE_MS = 15_000;
 
 export type PollResult =
-  'skipped' | 'running' | 'succeeded' | 'failed' | 'unknown' | 'late' | 'cancelled';
+  'skipped' | 'running' | 'succeeded' | 'processing' | 'failed' | 'unknown' | 'late' | 'cancelled';
 
 /**
  * agent-status（13 DES-006）：按注册的状态地址查询异步任务。
@@ -114,7 +114,7 @@ export async function pollInvocation(
   if (outcome.kind === 'succeeded') {
     const out = await prepareOutput(deps, outcome);
     const r = await finish((tx, run) => completeSuccess(tx, run, ref, out, own));
-    return r === 'cancelled' ? 'cancelled' : r === 'late' ? 'late' : 'succeeded';
+    return r;
   }
   // 服务方报告任务失败或取消：确定未交付
   if (

@@ -3,11 +3,13 @@ import { runChannel } from '@agent-studio/contracts';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import {
+  type ArtifactIngestJobData,
   type DispatchJobData,
   QueueName,
   type RecoveryJobData,
   type StatusJobData,
 } from '@agent-studio/contracts';
+import { ArtifactRetryLater, ingestArtifacts } from '../execution/artifacts.js';
 import { dispatchNode } from '../execution/dispatch.js';
 import type { ExecDeps } from '../execution/deps.js';
 import { RECOVERY_TICK_MS, recoverOnce } from '../execution/recovery.js';
@@ -19,6 +21,8 @@ export const RECOVERY_SCHEDULER = 'job-recovery-tick';
 export interface ExecutionOptions {
   dispatchConcurrency: number;
   statusConcurrency: number;
+  /** 14 产物入库并发；0 表示不消费该队列 */
+  artifactConcurrency?: number;
   /** BullMQ Worker 阻塞连接（maxRetriesPerRequest = null） */
   workerConnection: Redis;
   /** 生产者连接：快速失败，Redis 不可用时 Outbox 保持 PENDING */
@@ -31,10 +35,10 @@ export interface ExecutionOptions {
  * 返回关闭函数（按启动的逆序关闭）。
  */
 export async function startExecution(
-  deps: ExecDeps,
+  baseDeps: ExecDeps,
   o: ExecutionOptions,
 ): Promise<{ name: string; close: () => Promise<unknown> }[]> {
-  const { logger } = deps;
+  const { logger } = baseDeps;
   const producer = { connection: o.producerConnection };
   const queues: Record<string, Queue> = Object.fromEntries(
     [
@@ -49,7 +53,7 @@ export async function startExecution(
   const notifyRuns = async (runIds: Iterable<string>) => {
     for (const runId of new Set(runIds)) {
       try {
-        const run = await deps.db.run.findUnique({
+        const run = await baseDeps.db.run.findUnique({
           where: { id: runId },
           select: { lastEventSeq: true },
         });
@@ -59,6 +63,8 @@ export async function startExecution(
       }
     }
   };
+  // 事件事务提交后立即通知（14 CR I-07）：调用发出、每个产物入库后，不必等整个任务结束
+  const deps: ExecDeps = { ...baseDeps, notify: baseDeps.notify ?? ((id) => notifyRuns([id])) };
   const watch = (w: Worker, name: string, log: Logger) => {
     w.on('failed', (job, err) =>
       log.error({ jobId: job?.id, err: err.message }, `${name} job failed`),
@@ -106,6 +112,34 @@ export async function startExecution(
     );
     watch(w, 'agent-status', logger);
     closers.push({ name: 'agent-status-worker', close: () => w.close() });
+  }
+
+  if ((o.artifactConcurrency ?? 2) > 0) {
+    const w = new Worker<ArtifactIngestJobData>(
+      QueueName.ARTIFACT_INGEST,
+      async (job) => {
+        const { nodeRunId } = job.data;
+        const n = await deps.db.nodeRun.findUnique({
+          where: { id: nodeRunId },
+          select: { runId: true },
+        });
+        try {
+          const r = await ingestArtifacts(deps, nodeRunId);
+          logger.info({ nodeRunId, result: r }, 'artifact ingest processed');
+        } finally {
+          // 部分产物已入库后重试或失败时，已写入的事件同样需要通知
+          if (n) await notifyRuns([n.runId]);
+        }
+      },
+      { connection: o.workerConnection, concurrency: o.artifactConcurrency ?? 2 },
+    );
+    w.on('failed', (job, err) => {
+      if (err instanceof ArtifactRetryLater || err.name === 'ArtifactRetryLater')
+        logger.warn({ jobId: job?.id, err: err.message }, 'artifact ingest retry scheduled');
+      else logger.error({ jobId: job?.id, err: err.message }, 'artifact-ingest job failed');
+    });
+    w.on('error', (err) => logger.warn({ err: err.message }, 'artifact-ingest worker error'));
+    closers.push({ name: 'artifact-ingest-worker', close: () => w.close() });
   }
 
   const recoveryQueue = new Queue<RecoveryJobData>(QueueName.JOB_RECOVERY, {

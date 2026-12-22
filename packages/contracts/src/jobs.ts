@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ArtifactView } from './delivery';
 import { DATA_POLICIES, EXECUTION_MODES } from './registry';
 import type { MatchFilterReason } from './marketplace';
 
@@ -385,6 +386,9 @@ export const RUN_EVENT_TYPES = [
   'run.unknown_outcome',
   'credit.updated',
   'invocation.late_result',
+  // 14：产物处理中（调用已成功、节点等待产物入库）与产物可用
+  'node.artifacts_processing',
+  'artifact.created',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -399,6 +403,9 @@ export const runEventPayloadSchema = z
     message: z.string().max(500).optional(),
     retryInMs: z.number().int().optional(),
     credits: z.number().int().optional(),
+    /** 14：产物（只引用已入库的授权产物 ID） */
+    artifactId: z.string().uuid().optional(),
+    count: z.number().int().optional(),
   })
   .strict();
 export type RunEventPayload = z.infer<typeof runEventPayloadSchema>;
@@ -493,6 +500,8 @@ export interface NodeRunView {
   outputText: string | null;
   artifacts: { type: string; mimeType: string; name: string | null; size: number | null }[];
   simulated: boolean | null;
+  /** 14：调用已成功、产物入库中（节点子状态“产物处理中”） */
+  processingArtifacts: boolean;
   errorCode: string | null;
   errorMessage: string | null;
   startedAt: string | null;
@@ -523,6 +532,10 @@ export interface RunView {
   cost: RunCostView;
   nodes: NodeRunView[];
   events: RunEventView[];
+  /** 14 REQ-003：快照对应的最新事件序号，客户端以 after=lastSeq 继续订阅 */
+  lastSeq: number;
+  /** 14：已入库（CLEAN）的产物 */
+  artifacts: ArtifactView[];
 }
 
 export interface AssignmentView {

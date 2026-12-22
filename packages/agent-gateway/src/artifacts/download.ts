@@ -12,6 +12,8 @@ export class ArtifactRejectedError extends Error {
   constructor(
     readonly code: ArtifactRejectCode,
     message: string,
+    /** 网络类暂时失败（连接、DNS、超时、中断、HTTP 429/5xx）：调用方可退避重试（14 REQ-001.03）；地址被拒、过期等不可恢复 */
+    readonly retryable = false,
   ) {
     super(message);
     this.name = 'ArtifactRejectedError';
@@ -36,6 +38,9 @@ export interface DownloadedArtifact {
   width?: number;
   height?: number;
 }
+
+/** 可退避重试的出站失败 */
+const TRANSIENT = new Set(['DNS_FAILED', 'CONNECT_FAILED', 'TIMEOUT', 'NETWORK_ERROR']);
 
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 /** 无魔数的文本类文件：只接受这些声明类型，且内容必须是 UTF-8、不能像 HTML。 */
@@ -88,10 +93,15 @@ export async function downloadArtifact(
     throw new ArtifactRejectedError(
       'DOWNLOAD_FAILED',
       `产物下载失败：${err instanceof Error ? err.message : String(err)}`,
+      err instanceof OutboundError && TRANSIENT.has(err.code),
     );
   }
   if (res.status !== 200)
-    throw new ArtifactRejectedError('DOWNLOAD_FAILED', `产物地址返回 HTTP ${res.status}`);
+    throw new ArtifactRejectedError(
+      'DOWNLOAD_FAILED',
+      `产物地址返回 HTTP ${res.status}`,
+      res.status === 429 || res.status >= 500,
+    );
   const data = res.body;
   if (data.length === 0) throw new ArtifactRejectedError('CONTENT_MISMATCH', '产物内容为空');
   const detected = (await fileTypeFromBuffer(data))?.mime;
