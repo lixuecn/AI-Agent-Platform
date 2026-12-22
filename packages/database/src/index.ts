@@ -10,3 +10,4 @@ export * as credentials from './repositories/credentials';
 export * as pricing from './repositories/pricing';
 export * as rewards from './repositories/rewards';
 export * as runs from './repositories/runs';
+export * as workflows from './repositories/workflows';

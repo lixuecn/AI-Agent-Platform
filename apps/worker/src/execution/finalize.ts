@@ -158,15 +158,21 @@ export async function completeSuccess(
       await runs.cancelRun(tx, run);
       return 'cancelled';
     }
-    await runs.succeedRun(tx, run);
+    // 单服务任务 Run 成功；模板任务交给编排器推进（15）
+    await runs.afterNodeSucceeded(tx, run, inv.nodeRunId);
     return 'succeeded';
   }
   await tx.nodeRun.update({ where: { id: inv.nodeRunId }, data: outputs });
   if (declared.length > ARTIFACT_LIMITS.maxPerInvocation) {
-    await runs.failRun(tx, run, {
-      errorCode: 'ARTIFACT_REJECTED',
-      message: `产物数量 ${declared.length} 超过上限 ${ARTIFACT_LIMITS.maxPerInvocation}`,
-    });
+    await runs.failNode(
+      tx,
+      run,
+      { id: inv.nodeRunId, nodeKey: inv.nodeKey },
+      {
+        errorCode: 'ARTIFACT_REJECTED',
+        message: `产物数量 ${declared.length} 超过上限 ${ARTIFACT_LIMITS.maxPerInvocation}`,
+      },
+    );
     return 'failed';
   }
   const { agentVersionId } = await tx.agentInvocation.findUniqueOrThrow({
@@ -252,8 +258,30 @@ export async function completeFailure(
     return;
   }
   await releaseAnyLease(tx, inv.id, inv.leaseFence);
-  if (run.status === 'CANCEL_REQUESTED') await runs.cancelRun(tx, run);
-  else await runs.failRun(tx, run, { errorCode: f.code, message: f.message });
+  if (run.status === 'CANCEL_REQUESTED') {
+    // 模板任务：先把本节点记为失败，取消收尾按 13 规则（其他节点仍在途时等它们结束）
+    if (
+      runs.isWorkflowRun(run) &&
+      (await runs.transition(tx, 'nodeRun', inv.nodeRunId, 'FAILED', {
+        finishedAt: new Date(),
+        errorCode: f.code,
+        errorMessage: f.message,
+      }))
+    )
+      // 节点终态都有对应事件（CR I-05）：运行图与日志一致
+      await runs.appendRunEvent(tx, run.id, 'node.failed', {
+        nodeId: inv.nodeKey,
+        errorCode: f.code,
+        message: f.message,
+      });
+    await runs.cancelRun(tx, run);
+  } else
+    await runs.failNode(
+      tx,
+      run,
+      { id: inv.nodeRunId, nodeKey: inv.nodeKey },
+      { errorCode: f.code, message: f.message },
+    );
 }
 
 /**

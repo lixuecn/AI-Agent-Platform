@@ -4,6 +4,7 @@ import { createPrismaClient } from '../src/client';
 import { type PriceTable, priceTableSchema } from '@agent-studio/contracts';
 import { createPriceVersion, withPriceVersionLock } from '../src/repositories/usage';
 import { seedCapabilities } from '../src/repositories/registry';
+import { seedWorkflowTemplates } from '../src/repositories/workflows';
 
 config({ path: path.resolve(import.meta.dirname, '../../../.env'), quiet: true });
 
@@ -71,6 +72,8 @@ export async function seed(databaseUrl = process.env.DATABASE_URL ?? ''): Promis
     });
     // 07 REQ-001：能力字典（只补缺失条目）
     await seedCapabilities(prisma);
+    // 15 REQ-002.02：内置工作流模板（按 key 幂等，定义变化时新增版本）
+    await seedWorkflowTemplates(prisma);
     if (skipped) console.warn('存在未来生效的价格版本，跳过内置价格补齐，请在价格管理中手动补充');
   } finally {
     await prisma.$disconnect();

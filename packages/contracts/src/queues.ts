@@ -17,7 +17,7 @@ export const QueueName = {
   EVENTS_RETENTION: 'events-retention',
   /** 16：验收结算（预留） */
   SETTLEMENT: 'settlement',
-  /** 15：工作流编排（预留） */
+  /** 15：工作流编排（DAG 编排器，唯一推进者） */
   WORKFLOW_CONTROL: 'workflow-control',
 } as const;
 

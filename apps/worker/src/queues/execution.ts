@@ -8,9 +8,11 @@ import {
   QueueName,
   type RecoveryJobData,
   type StatusJobData,
+  type WorkflowControlJobData,
 } from '@agent-studio/contracts';
 import { ArtifactRetryLater, ingestArtifacts } from '../execution/artifacts.js';
 import { dispatchNode } from '../execution/dispatch.js';
+import { advanceWorkflow } from '../execution/orchestrator.js';
 import type { ExecDeps } from '../execution/deps.js';
 import { RECOVERY_TICK_MS, recoverOnce } from '../execution/recovery.js';
 import { pollInvocation } from '../execution/status.js';
@@ -23,6 +25,8 @@ export interface ExecutionOptions {
   statusConcurrency: number;
   /** 14 产物入库并发；0 表示不消费该队列 */
   artifactConcurrency?: number;
+  /** 15 工作流推进并发；0 表示不消费该队列 */
+  workflowConcurrency?: number;
   /** BullMQ Worker 阻塞连接（maxRetriesPerRequest = null） */
   workerConnection: Redis;
   /** 生产者连接：快速失败，Redis 不可用时 Outbox 保持 PENDING */
@@ -46,6 +50,7 @@ export async function startExecution(
       QueueName.AGENT_STATUS,
       QueueName.ARTIFACT_INGEST,
       QueueName.SETTLEMENT,
+      QueueName.WORKFLOW_CONTROL,
     ].map((name) => [name, new Queue(name, producer)]),
   );
   const closers: { name: string; close: () => Promise<unknown> }[] = [];
@@ -140,6 +145,20 @@ export async function startExecution(
     });
     w.on('error', (err) => logger.warn({ err: err.message }, 'artifact-ingest worker error'));
     closers.push({ name: 'artifact-ingest-worker', close: () => w.close() });
+  }
+
+  if ((o.workflowConcurrency ?? 2) > 0) {
+    // 15 编排器：模板 Run 的唯一推进者。同一 Run 的并发推进由 lockRun 串行化
+    const w = new Worker<WorkflowControlJobData>(
+      QueueName.WORKFLOW_CONTROL,
+      async (job) => {
+        const r = await advanceWorkflow(deps, job.data.runId);
+        logger.info({ runId: job.data.runId, result: r }, 'workflow advanced');
+      },
+      { connection: o.workerConnection, concurrency: o.workflowConcurrency ?? 2 },
+    );
+    watch(w, 'workflow-control', logger);
+    closers.push({ name: 'workflow-control-worker', close: () => w.close() });
   }
 
   const recoveryQueue = new Queue<RecoveryJobData>(QueueName.JOB_RECOVERY, {

@@ -58,13 +58,20 @@ export interface LockedRun {
   holdId: string;
   status: string;
   ownerId: string;
+  /** 15：模板任务冻结的工作流版本；单服务任务为 null */
+  workflowVersionId?: string | null;
+  /** 15：模板任务失败中（必需节点已失败或总期限已到，Run 仍在等待进行中的调用）时记录的原因 */
+  errorCode?: string | null;
+  /** 15：模板任务的总期限（受理时冻结） */
+  deadlineAt?: Date | null;
 }
 
 /** 锁住 Run 行（FOR UPDATE）并返回当前状态；不存在返回 null。 */
 export async function lockRun(tx: Tx, runId: string): Promise<LockedRun | null> {
   const rows = await tx.$queryRaw<LockedRun[]>`
     SELECT r.id, r.job_id AS "jobId", r.hold_id AS "holdId", r.status::text AS status,
-           j.owner_id AS "ownerId"
+           j.owner_id AS "ownerId", r.workflow_version_id AS "workflowVersionId",
+           r.error_code AS "errorCode", r.deadline_at AS "deadlineAt"
     FROM runs r JOIN jobs j ON j.id = r.job_id
     WHERE r.id = ${runId}::uuid
     FOR UPDATE OF r`;
@@ -271,10 +278,209 @@ export async function markUnknown(tx: Tx, run: LockedRun, f: Failure): Promise<b
     errorCode: f.errorCode,
     errorMessage: f.message,
   });
-  if (ok)
-    await appendRunEvent(tx, run.id, 'run.unknown_outcome', {
+  if (!ok) return false;
+  // 模板任务：Run 不再推进（编排器与派发都跳过 UNKNOWN_OUTCOME），其他分支在同一事务内收口（R5-I01）
+  if (run.workflowVersionId) await settleWorkflowBranches(tx, run.id);
+  await appendRunEvent(tx, run.id, 'run.unknown_outcome', {
+    errorCode: f.errorCode,
+    message: f.message,
+  });
+  return true;
+}
+
+/** 已发出或已返回结果的调用：继续等其结果写回、核对或产物入库，不在这里处理 */
+const IN_FLIGHT_INVOCATION = ['SENT', 'ACCEPTED', 'UNKNOWN', 'SUCCEEDED'];
+
+/**
+ * 模板 Run 转为结果不明时收口其他分支（R5-I01），调用方持有 Run 行锁：
+ * - 可能已执行的等待重试调用 → UNKNOWN，各记 `invocation.uncertain`（进入 18 的核对）；
+ * - 进行中（SENT / ACCEPTED / 入库中）的调用不动，结果照常写回；
+ * - 尚未发出或确定未执行的节点停止：失败节点的下游（必需依赖 FAILED 或依赖已 SKIPPED）标 SKIPPED，
+ *   其余 CANCELLED（与 workflow-engine nextStep 的阻断传播一致）。
+ */
+async function settleWorkflowBranches(tx: Tx, runId: string): Promise<void> {
+  const message = '工作流结果不明，此前的尝试可能已被服务方执行，结果待核对';
+  const nodes = await tx.nodeRun.findMany({
+    where: { runId },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      nodeKey: true,
+      status: true,
+      definition: true,
+      invocation: { select: { id: true, status: true, attemptCount: true, mayHaveExecuted: true } },
+    },
+  });
+  const state = new Map(nodes.map((n) => [n.nodeKey, n.status as string]));
+  const defOf = (n: (typeof nodes)[number]) =>
+    (n.definition ?? {}) as { deps?: string[]; required?: boolean };
+  const required = new Map(nodes.map((n) => [n.nodeKey, defOf(n).required !== false]));
+  for (const n of nodes) {
+    if (!['READY', 'RUNNING'].includes(n.status)) continue;
+    const inv = n.invocation;
+    if (inv && IN_FLIGHT_INVOCATION.includes(inv.status)) continue;
+    if (inv?.status === 'RETRY_WAIT' && inv.mayHaveExecuted) {
+      const moved = await transition(
+        tx,
+        'invocation',
+        inv.id,
+        'UNKNOWN',
+        { nextRetryAt: null, errorCode: 'CANCEL_OUTCOME_UNKNOWN', errorMessage: message },
+        { status: 'RETRY_WAIT', attemptCount: inv.attemptCount },
+      );
+      if (moved)
+        await appendRunEvent(tx, runId, 'invocation.uncertain', {
+          nodeId: n.nodeKey,
+          errorCode: 'CANCEL_OUTCOME_UNKNOWN',
+          message,
+        });
+      continue;
+    }
+    if (await cancelNode(tx, runId, n, 'CANCELLED')) state.set(n.nodeKey, 'CANCELLED');
+  }
+  // 等待中的节点按依赖传播到不动点
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const n of nodes) {
+      if (state.get(n.nodeKey) !== 'PENDING') continue;
+      const deps = defOf(n).deps ?? [];
+      const blocked = deps.some(
+        (d) => state.get(d) === 'SKIPPED' || (required.get(d) && state.get(d) === 'FAILED'),
+      );
+      // 依赖仍在等待时先等它定下来，阻断原因才能沿链传播
+      if (!blocked && deps.some((d) => state.get(d) === 'PENDING')) continue;
+      const to = blocked ? 'SKIPPED' : 'CANCELLED';
+      if (await cancelNode(tx, runId, n, to)) {
+        state.set(n.nodeKey, to);
+        changed = true;
+      }
+    }
+  }
+  // 防御：仍未定的等待节点（依赖数据异常）停止派发
+  for (const n of nodes)
+    if (state.get(n.nodeKey) === 'PENDING' && (await cancelNode(tx, runId, n, 'CANCELLED')))
+      state.set(n.nodeKey, 'CANCELLED');
+}
+
+// ───────────── 15：节点终态交给编排器 ─────────────
+
+/** 节点仍在处理中的状态（可转为终态） */
+const OPEN_NODE = ['PENDING', 'READY', 'RUNNING', 'WAITING_EXTERNAL'];
+
+/** 投递一次工作流推进（workflow-control）。`reason` 区分去重：同一节点同一终态只投递一次。 */
+export async function enqueueAdvance(tx: Db, runId: string, reason: string): Promise<boolean> {
+  return enqueueOutbox(tx, 'workflow-control', { kind: 'advance', runId }, `wf:${runId}:${reason}`);
+}
+
+type WorkflowFlags = Pick<LockedRun, 'workflowVersionId' | 'errorCode' | 'deadlineAt'>;
+export const isWorkflowRun = (run: Pick<LockedRun, 'workflowVersionId'>) => !!run.workflowVersionId;
+/** 模板任务失败中：不再发起新的调用（含技术重试），等进行中的调用结束后由编排器收尾。 */
+export const isWorkflowFailing = (run: WorkflowFlags, at = Date.now()) =>
+  isWorkflowRun(run) && (!!run.errorCode || (!!run.deadlineAt && run.deadlineAt.getTime() <= at));
+
+/**
+ * 节点已成功（调用方已把节点转为 SUCCEEDED 并写事件）之后的 Run 推进（15 DES-004）：
+ * - 单服务任务：节点即 Run，Run 成功、任务待验收（13 原逻辑）；
+ * - 模板任务：编排器是唯一推进者，这里只投递推进，由它计算下一批 READY 或收尾。
+ */
+export async function afterNodeSucceeded(
+  tx: Tx,
+  run: LockedRun,
+  nodeRunId: string,
+): Promise<'succeeded' | 'advancing'> {
+  if (!isWorkflowRun(run)) {
+    await succeedRun(tx, run);
+    return 'succeeded';
+  }
+  await enqueueAdvance(tx, run.id, `node:${nodeRunId}:succeeded`);
+  return 'advancing';
+}
+
+/**
+ * 节点失败（确定未交付）：
+ * - 单服务任务：Run 失败、冻结全部释放（13 原逻辑）；
+ * - 模板任务：只把该节点转为 FAILED（作废其未入库产物），由编排器决定阻断下游、停止派发与 Run 收尾。
+ */
+export async function failNode(
+  tx: Tx,
+  run: LockedRun,
+  node: { id: string; nodeKey: string },
+  f: Failure,
+): Promise<'failed' | 'advancing'> {
+  if (!isWorkflowRun(run)) {
+    await failRun(tx, run, f);
+    return 'failed';
+  }
+  const ok = await transition(tx, 'nodeRun', node.id, 'FAILED', {
+    finishedAt: now(),
+    errorCode: f.errorCode,
+    errorMessage: f.message,
+  });
+  if (ok) {
+    // 必需节点失败：与节点失败同事务写入失败中标记（CR I B-01）。之后的派发认领、重试与恢复重放
+    // 在 Run 行锁内看到标记即停止，不必等编排器消费推进任务
+    const def = await tx.nodeRun.findUnique({
+      where: { id: node.id },
+      select: { definition: true },
+    });
+    const required = (def?.definition as { required?: boolean } | null)?.required !== false;
+    if (required && !run.errorCode) {
+      const message = `节点 ${node.nodeKey} 失败：${f.message}`.slice(0, 500);
+      await tx.run.update({
+        where: { id: run.id },
+        data: { errorCode: f.errorCode, errorMessage: message },
+      });
+      run.errorCode = f.errorCode;
+    }
+    await appendRunEvent(tx, run.id, 'node.failed', {
+      nodeId: node.nodeKey,
       errorCode: f.errorCode,
       message: f.message,
     });
-  return ok;
+    await tx.artifact.updateMany({
+      where: { nodeRunId: node.id, scanStatus: 'PENDING' },
+      data: {
+        scanStatus: 'REJECTED',
+        rejectCode: 'NODE_CLOSED',
+        rejectMessage: '节点已失败，产物未入库',
+        leaseUntil: null,
+      },
+    });
+  }
+  await enqueueAdvance(tx, run.id, `node:${node.id}:failed`);
+  return 'advancing';
 }
+
+/** 模板任务中尚未发出调用的节点停止派发：节点取消，未发出或等待重试（确定未执行）的调用一并取消。 */
+export async function cancelNode(
+  tx: Tx,
+  runId: string,
+  node: { id: string; nodeKey: string },
+  to: 'CANCELLED' | 'SKIPPED',
+): Promise<boolean> {
+  const ok = await transition(tx, 'nodeRun', node.id, to, { finishedAt: now() });
+  if (!ok) return false;
+  await tx.agentInvocation.updateMany({
+    where: {
+      nodeRunId: node.id,
+      OR: [{ status: 'PREPARED' }, { status: 'RETRY_WAIT', mayHaveExecuted: false }],
+    },
+    data: { status: 'CANCELLED', finishedAt: now(), nextRetryAt: null },
+  });
+  // 防御：停止的节点不应有入库中的产物（编排器不会停止产物处理中的节点，CR I-03），有则一并作废
+  await tx.artifact.updateMany({
+    where: { nodeRunId: node.id, scanStatus: 'PENDING' },
+    data: {
+      scanStatus: 'REJECTED',
+      rejectCode: 'NODE_CLOSED',
+      rejectMessage: '节点已停止，产物未入库',
+      leaseUntil: null,
+    },
+  });
+  await appendRunEvent(tx, runId, to === 'SKIPPED' ? 'node.skipped' : 'node.cancelled', {
+    nodeId: node.nodeKey,
+  });
+  return true;
+}
+
+export { OPEN_NODE };

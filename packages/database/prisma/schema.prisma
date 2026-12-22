@@ -63,6 +63,7 @@ model User {
   attachments       Attachment[]
   idempotencyKeys   IdempotencyRecord[]
   artifacts         Artifact[]
+  workflows         Workflow[]
 
   @@map("users")
 }
@@ -759,6 +760,8 @@ enum QuoteStatus {
 enum JobMode {
   AGENT
   AUTO
+  /// 15：固定工作流模板任务
+  TEMPLATE
 }
 
 enum JobStatus {
@@ -851,6 +854,10 @@ model Quote {
   expiresAt      DateTime    @map("expires_at") @db.Timestamptz(3)
   createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   usedAt         DateTime?   @map("used_at") @db.Timestamptz(3)
+
+  /// 15：模板任务报价所用的工作流版本（受理时冻结到 Run）
+  workflowVersionId String?          @map("workflow_version_id") @db.Uuid
+  workflowVersion   WorkflowVersion? @relation(fields: [workflowVersionId], references: [id], onDelete: Restrict)
 
   owner       User         @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   job         Job?         @relation("QuoteRetryOf", fields: [jobId], references: [id], onDelete: Restrict)
@@ -978,6 +985,11 @@ model Run {
   consent     DataConsent?
   artifacts   Artifact[]
 
+  /// 15：模板任务冻结的工作流版本与整次 Run 总期限（单服务任务为空）
+  workflowVersionId String?          @map("workflow_version_id") @db.Uuid
+  deadlineAt        DateTime?        @map("deadline_at") @db.Timestamptz(3)
+  workflowVersion   WorkflowVersion? @relation(fields: [workflowVersionId], references: [id], onDelete: Restrict)
+
   @@unique([jobId, runNo])
   @@index([status, updatedAt])
   /// 14 事件保留清理按终态时间扫描
@@ -1006,6 +1018,13 @@ model NodeRun {
   finishedAt   DateTime?     @map("finished_at") @db.Timestamptz(3)
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  /// 15：冻结的节点执行定义（能力、服务版本、映射、超时、是否必需、是否发送附件）
+  definition     Json?
+  /// 15：编排器按映射算出的输入（进入 READY 时写入；重试发送同一请求体）
+  input          Json?
+  /// 15：产物字段（键 → 上游产物 ID），发送前换成短期读取地址
+  inputArtifacts Json? @map("input_artifacts")
 
   run          Run              @relation(fields: [runId], references: [id], onDelete: Restrict)
   assignment   TaskAssignment   @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
@@ -1247,4 +1266,37 @@ model MetricsRollupState {
   watermark DateTime @db.Timestamptz(3)
 
   @@map("metrics_rollup_state")
+}
+
+/// 15 工作流（PRD §10 workflows）：P0 只有内置模板（builtin，key 稳定，种子按 key 幂等）
+model Workflow {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String?  @unique
+  ownerId     String?  @map("owner_id") @db.Uuid
+  name        String
+  description String?
+  builtin     Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  owner    User?             @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  versions WorkflowVersion[]
+
+  @@map("workflows")
+}
+
+/// 15 工作流版本：不可修改（触发器）；被 Run 引用的版本不可删除（外键 Restrict）
+model WorkflowVersion {
+  id         String   @id @default(uuid()) @db.Uuid
+  workflowId String   @map("workflow_id") @db.Uuid
+  version    Int
+  definition Json
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Restrict)
+  runs     Run[]
+  quotes   Quote[]
+
+  @@unique([workflowId, version])
+  @@map("workflow_versions")
 }

@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@agent-studio/database';
+import type { Prisma, PrismaClient } from '@agent-studio/database';
 
 export interface BulkOptions {
   /** 价格（积分）；0 为免费 */
@@ -9,6 +9,8 @@ export interface BulkOptions {
   /** 凭据授权的主机（默认与执行地址相同）；不同时 SQL 预筛通过、可执行判定为 CREDENTIAL_REVOKED */
   credentialHost?: string;
   capabilityId?: string;
+  /** 能力的输入格式（默认只有可选的 prompt） */
+  inputSchema?: Record<string, unknown>;
   /** 第 i 个服务的发布时间 */
   publishedAt?: (i: number) => Date;
   name?: (i: number) => string;
@@ -51,7 +53,10 @@ export async function insertPublished(
               },
             },
           });
-    const schema = { type: 'object', properties: { prompt: { type: 'string' } } };
+    const schema = (o.inputSchema ?? {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+    }) as Prisma.InputJsonValue;
     const version = await prisma.agentVersion.create({
       data: {
         agentId: agent.id,

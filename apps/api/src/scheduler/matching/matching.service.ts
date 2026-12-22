@@ -67,6 +67,10 @@ export class MatchingService {
       filtered[r] = (filtered[r] ?? 0) + 1;
     };
     const top = new Map<string, Ranked[]>(required.map((c) => [c, []]));
+    // 截断前的全量统计（15：模板详情的候选数与参考价格区间不能只看前 N 名）
+    const stats = new Map<string, { total: number; min: number; max: number }>(
+      required.map((c) => [c, { total: 0, min: Infinity, max: -Infinity }]),
+    );
 
     // 输入兼容：同一 Schema 内容只校验一次；累计耗时超出预算即停止（CR：避免长时间阻塞事件循环）
     const checker = createInputChecker(req.input, schemaIssues, MATCH_VALIDATION_BUDGET_MS);
@@ -187,6 +191,10 @@ export class MatchingService {
           lastAssignedAt: occ.lastAcquiredAt,
         };
         for (const c of compatible) {
+          const st = stats.get(c.capabilityId)!;
+          st.total += 1;
+          st.min = Math.min(st.min, serviceCredits);
+          st.max = Math.max(st.max, serviceCredits);
           const list = top.get(c.capabilityId)!;
           list.push(candidate);
           // 全序比较：分批保留前 N 名与一次性排序的结果相同
@@ -209,6 +217,11 @@ export class MatchingService {
       byCapability: required.map((capabilityId) => ({
         capabilityId,
         candidates: top.get(capabilityId)!.map(({ lastAssignedAt: _l, ...c }) => c),
+        total: stats.get(capabilityId)!.total,
+        serviceRange:
+          stats.get(capabilityId)!.total > 0
+            ? { min: stats.get(capabilityId)!.min, max: stats.get(capabilityId)!.max }
+            : null,
       })),
       filtered,
       feeRuleVersion: feeRule.version,

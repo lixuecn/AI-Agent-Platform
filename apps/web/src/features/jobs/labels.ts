@@ -68,6 +68,7 @@ export const EVENT_LABELS: Record<RunEventType, string> = {
   'node.completed': '节点完成',
   'node.failed': '节点失败',
   'node.cancelled': '节点已取消',
+  'node.skipped': '上游未完成，节点已跳过',
   'run.cancel_requested': '已请求取消',
   'run.succeeded': '执行完成，等待验收',
   'run.failed': '执行失败',

@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { InvocationFailure, InvocationOutcome } from '@agent-studio/agent-gateway';
-import { signedAttachmentUrl } from '@agent-studio/agent-runtime';
+import {
+  type InvocationFailure,
+  type InvocationOutcome,
+  schemaIssues,
+} from '@agent-studio/agent-gateway';
+import { signedArtifactUrl, signedAttachmentUrl } from '@agent-studio/agent-runtime';
 import {
   type DataRecipient,
   JOB_LIMITS,
@@ -17,6 +21,7 @@ import {
 } from '@agent-studio/service-governance';
 import type { ExecDeps } from './deps.js';
 import { alertCredential, targetOf } from './deps.js';
+import type { NodeDefinition } from './orchestrator.js';
 import {
   completeFailure,
   completeSuccess,
@@ -116,7 +121,12 @@ export async function failBeforeSend(
       await runs.cancelRun(tx, run);
       return 'cancelled' as const;
     }
-    await runs.failRun(tx, run, { errorCode: code, message });
+    await runs.failNode(
+      tx,
+      run,
+      { id: node.id, nodeKey: node.nodeKey },
+      { errorCode: code, message },
+    );
     return 'failed' as const;
   });
 }
@@ -147,7 +157,24 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
 
   const version = node.assignment.agentVersion;
   const target = targetOf(version, node.assignment.subtask.capabilityId);
+  // 15：模板节点使用冻结的执行定义：超时取定义与服务声明的较小者，输入取编排器按映射算出的输入
+  const def = (node.definition ?? null) as NodeDefinition | null;
+  if (def) target.timeoutSeconds = Math.min(target.timeoutSeconds, def.timeoutSeconds);
+  // 远端可能执行到的最晚时刻按服务自身的超时计算（不受下面的总期限截断，保守占用）
+  const remoteTimeoutS = target.timeoutSeconds;
+  if (def && node.input === null) return 'skipped';
+  // 模板任务失败中或已过总期限：不再发起新调用，交给编排器停止该节点（CR B-01、B-03）
+  if (def && runs.isWorkflowFailing(run)) {
+    await runs.enqueueAdvance(db, run.id, `stop:${nodeRunId}:${Math.floor(Date.now() / 60_000)}`);
+    return 'skipped';
+  }
+  // 调用期限不超过工作流总期限（REQ-004.05）：重试与网关超时随之受限
+  if (def && run.deadlineAt) {
+    const leftS = Math.ceil((run.deadlineAt.getTime() - Date.now()) / 1000);
+    target.timeoutSeconds = Math.max(1, Math.min(target.timeoutSeconds, leftS));
+  }
   const limitMs = Math.min(target.timeoutSeconds * 1000, JOB_LIMITS.maxDeadlineMs);
+  const nodeInput = (def ? node.input : run.job.input) as Record<string, unknown>;
 
   // 调用记录：调用前持久化（幂等键 = invocationId，所有尝试不变）
   let inv = node.invocation;
@@ -157,6 +184,16 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
     const created = await db.$transaction(async (tx) => {
       const r = await runs.lockRun(tx, run.id);
       if (!r || !['QUEUED', 'RETRY_WAIT', 'RUNNING'].includes(r.status)) return false;
+      // 锁内复核（R3-I02）：节点已被编排器停止、或模板任务已失败中/过期时不创建调用记录
+      const cur = await tx.nodeRun.findUnique({
+        where: { id: nodeRunId },
+        select: { status: true },
+      });
+      if (!cur || !['READY', 'RUNNING'].includes(cur.status)) return false;
+      if (def && runs.isWorkflowFailing(r)) {
+        await runs.enqueueAdvance(tx, r.id, `stop:${nodeRunId}:${Math.floor(Date.now() / 60_000)}`);
+        return false;
+      }
       await tx.agentInvocation.createMany({
         data: [
           {
@@ -165,7 +202,7 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
             agentId: version.agentId,
             agentVersionId: version.id,
             idempotencyKey: id,
-            inputDigest: digest(run.job.input),
+            inputDigest: digest(nodeInput),
             deadline: new Date(Date.now() + limitMs),
           },
         ],
@@ -219,9 +256,10 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
 
   // 发送前准备（附件签名）放在认领 SENT 之前：准备失败确定未发出请求（CR）
   const recipients = (run.consent?.recipients ?? []) as unknown as DataRecipient[];
-  const recipient = recipients.find(
-    (r) => r.agentId.toLowerCase() === version.agentId.toLowerCase(),
-  );
+  // 模板任务按节点确认（同一服务承担多个节点时各自的字段与附件不同）
+  const recipient = def
+    ? recipients.find((r) => r.nodeId === node.nodeKey)
+    : recipients.find((r) => r.agentId.toLowerCase() === version.agentId.toLowerCase());
   // 签发时刻沿用上一次实际发送用的签发时刻（随 SENT 持久化，重新签发后随之更新，CR 第 3 轮 N-06）；
   // 首次发送取当前时刻，满载等待不消耗有效期（CR 第 2 轮 I-04）。旧记录回退到首个 Attempt 的开始时间
   const firstAttempt =
@@ -233,11 +271,34 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
       : null;
   const anchor = inv.attachmentsSignedAt ?? firstAttempt?.startedAt ?? new Date();
   let signed: Awaited<ReturnType<typeof signAttachments>>;
+  let sendInput = nodeInput;
   try {
     signed = await signAttachments(deps, recipient, anchor);
+    // 上游产物引用：按同一签发时刻换成短期读取地址（重试发送同一请求体）；
+    // 没有附件时按同一规则判断固定签发时刻是否仍足以覆盖下载，不足则重新签发
+    if (hasArtifactRefs(node)) {
+      if (!signed.attachments) {
+        const resigned = anchor.getTime() + JOB_LIMITS.attachmentUrlTtlMs <= Date.now() + 60_000;
+        signed = { ...signed, resigned, issuedAt: resigned ? new Date() : anchor };
+      }
+      sendInput = await withArtifactUrls(deps, node, nodeInput, signed.issuedAt);
+    }
   } catch (e) {
     logger.error({ err: (e as Error).message, invocationId: inv.id }, 'attachment prepare failed');
     return failBeforeSend(deps, node, inv, 'ATTACHMENT_UNAVAILABLE', '附件读取地址准备失败');
+  }
+  // 含上游产物引用的请求：按实际发送的完整输入（含签名地址）做最终输入格式校验（CR I-01）
+  if (def && hasArtifactRefs(node)) {
+    const cap = version.capabilities.find((c) => c.capabilityId === def.capabilityId);
+    const issues = cap ? schemaIssues(cap.inputSchema, sendInput) : [];
+    if (issues.length > 0)
+      return failBeforeSend(
+        deps,
+        node,
+        inv,
+        'INPUT_INVALID',
+        `节点输入不符合服务的输入格式：${issues.slice(0, 3).join('；')}`.slice(0, 500),
+      );
   }
   // 原地址已不足以覆盖下载而此前尝试可能已执行：换地址重放会与服务方的同键记录冲突，转为结果不明核对
   const { attachments, resigned, issuedAt } = signed;
@@ -293,9 +354,9 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
   const seen = { status: inv.status, attemptCount: inv.attemptCount };
   const mayHaveExecuted = inv.mayHaveExecuted;
   const firstSend = inv.attemptCount === 0;
-  const deadline = firstSend ? new Date(Date.now() + limitMs) : inv.deadline;
+  let deadline = firstSend ? new Date(Date.now() + limitMs) : inv.deadline;
   // 远端可能执行到的最晚时刻：本次发送 + 服务超时，只前进不后退（N-03）
-  const sendEnd = Date.now() + target.timeoutSeconds * 1000;
+  const sendEnd = Date.now() + remoteTimeoutS * 1000;
   const remoteEndAt = new Date(Math.max(sendEnd, inv.remoteEndAt?.getTime() ?? 0));
   const started = await db.$transaction(async (tx) => {
     const r = await runs.lockRun(tx, run.id);
@@ -309,6 +370,24 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
       await releaseOrHold(tx, invId, token, mayHaveExecuted);
       return 'skipped' as const;
     }
+    // 节点已被编排器停止派发（取消、跳过）：不再发出调用（15）
+    const current = await tx.nodeRun.findUnique({
+      where: { id: nodeRunId },
+      select: { status: true },
+    });
+    if (!current || !['READY', 'RUNNING'].includes(current.status)) {
+      await releaseOrHold(tx, invId, token, mayHaveExecuted);
+      return 'skipped' as const;
+    }
+    // 模板任务失败中（必需节点已失败，标记与节点失败同事务写入）或已过总期限：不发出调用（CR B-01、B-03）。
+    // 调用保持未发出/等待重试，由编排器取消；此前可能已执行的转为结果不明
+    if (runs.isWorkflowFailing(r)) {
+      await releaseOrHold(tx, invId, token, mayHaveExecuted);
+      await runs.enqueueAdvance(tx, r.id, `stop:${nodeRunId}:${Math.floor(Date.now() / 60_000)}`);
+      return 'skipped' as const;
+    }
+    // 模板任务：持久化的调用期限按认领时刻截断到工作流总期限（CR 第 2 轮 R2-B01）
+    if (def && r.deadlineAt && r.deadlineAt.getTime() < deadline.getTime()) deadline = r.deadlineAt;
     await assertFence(tx, invId, token);
     // 条件认领：只从读取到的状态与尝试序号推进，过时投递认领不到（CR）
     const sent = await runs.transition(
@@ -323,7 +402,7 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
         nextRetryAt: null,
         deadline,
         remoteEndAt,
-        ...(attachments ? { attachmentsSignedAt: issuedAt } : {}),
+        ...(attachments || hasArtifactRefs(node) ? { attachmentsSignedAt: issuedAt } : {}),
       },
       seen,
     );
@@ -380,32 +459,54 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
     if (renewing) await renewing;
   };
   let outcome: InvocationOutcome;
-  try {
-    outcome = await deps.gateway.invoke({
-      target,
-      invocationId: invId,
-      idempotencyKey: inv.idempotencyKey,
-      requestId,
-      input: run.job.input as Record<string, unknown>,
-      attachments,
-      jobId: run.jobId,
-      runId: run.id,
-      nodeId: node.nodeKey,
-      outboundConsent: !!recipient,
-      signal: AbortSignal.timeout(target.timeoutSeconds * 1000 + 5_000),
-    });
-  } catch (e) {
-    // 网关自身不抛业务错误；这里兜底为结果不明（请求可能已发出）
-    logger.error({ err: (e as Error).message, invocationId: invId }, 'gateway invoke threw');
+  // 模板任务：调用网关前按毫秒重算剩余期限（准备与通知耗时不突破总期限，R2-B01）。
+  // 协议的 timeoutSeconds 为整数秒，不足 1 秒时声明 1 秒、由中止信号按毫秒截止
+  let abortMs = target.timeoutSeconds * 1000 + 5_000;
+  if (def) {
+    const budgetMs = deadline.getTime() - Date.now();
+    target.timeoutSeconds = Math.max(
+      1,
+      Math.min(target.timeoutSeconds, Math.floor(budgetMs / 1000)),
+    );
+    abortMs = Math.min(abortMs, budgetMs);
+  }
+  if (abortMs <= 0) {
+    // 期限已到、请求尚未发出：确定未执行
     outcome = {
       kind: 'failed',
-      class: 'UNKNOWN',
-      code: 'AGENT_NETWORK_ERROR',
-      message: '调用过程中发生内部错误，结果不明',
-      mayHaveExecuted: true,
+      class: 'FAILED_PERMANENT',
+      code: 'AGENT_TIMEOUT',
+      message: '工作流总期限已到，未发出请求',
+      mayHaveExecuted: false,
       autoRetry: false,
     };
-  }
+  } else
+    try {
+      outcome = await deps.gateway.invoke({
+        target,
+        invocationId: invId,
+        idempotencyKey: inv.idempotencyKey,
+        requestId,
+        input: sendInput,
+        attachments,
+        jobId: run.jobId,
+        runId: run.id,
+        nodeId: node.nodeKey,
+        outboundConsent: !!recipient,
+        signal: AbortSignal.timeout(abortMs),
+      });
+    } catch (e) {
+      // 网关自身不抛业务错误；这里兜底为结果不明（请求可能已发出）
+      logger.error({ err: (e as Error).message, invocationId: invId }, 'gateway invoke threw');
+      outcome = {
+        kind: 'failed',
+        class: 'UNKNOWN',
+        code: 'AGENT_NETWORK_ERROR',
+        message: '调用过程中发生内部错误，结果不明',
+        mayHaveExecuted: true,
+        autoRetry: false,
+      };
+    }
   const latencyMs = Date.now() - t0;
   alertCredential(logger, outcome, {
     agentId: version.agentId,
@@ -458,7 +559,9 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
         // 异步受理：释放 Worker，但保留 Agent 并发占用到执行期限
         await holdUntilSafeExpiry(tx, invId, token);
         await runs.transition(tx, 'nodeRun', nodeRunId, 'WAITING_EXTERNAL');
-        if (r.status === 'RUNNING') await runs.transition(tx, 'run', r.id, 'WAITING_EXTERNAL');
+        // 模板任务的 Run 状态不随单个节点切换（其他分支可能仍在运行），保持 RUNNING
+        if (r.status === 'RUNNING' && !runs.isWorkflowRun(r))
+          await runs.transition(tx, 'run', r.id, 'WAITING_EXTERNAL');
         await runs.appendRunEvent(tx, r.id, 'invocation.accepted', {
           nodeId: node.nodeKey,
           attemptNo,
@@ -499,6 +602,8 @@ async function handleFailure(
     f.autoRetry &&
     attemptNo < JOB_LIMITS.maxAttempts &&
     run.status === 'RUNNING' &&
+    // 模板任务失败中不再发起新调用（15 REQ-004.03）
+    !runs.isWorkflowFailing(run) &&
     deadline.getTime() > Date.now();
   if (canRetry) {
     const delay = retryDelayMs(attemptNo, f.retryAfterMs);
@@ -520,7 +625,7 @@ async function handleFailure(
     // 等待期间没有本方请求在途；但可能已执行时远端可能仍在执行：保留占用到安全过期，
     // 下次尝试原子接管（CR 第 3 轮 N-02）。确定未执行的才释放、下次重新获取。
     await releaseOrHold(tx, inv.id, inv.leaseFence, mayHaveExecuted);
-    await runs.transition(tx, 'run', run.id, 'RETRY_WAIT');
+    if (!runs.isWorkflowRun(run)) await runs.transition(tx, 'run', run.id, 'RETRY_WAIT');
     await runs.appendRunEvent(tx, run.id, 'invocation.retrying', {
       nodeId: inv.nodeKey,
       attemptNo,
@@ -577,4 +682,46 @@ async function signAttachments(
     };
   });
   return { attachments, resigned, issuedAt: new Date(issuedAt) };
+}
+
+const hasArtifactRefs = (node: { inputArtifacts: unknown }) =>
+  Array.isArray(node.inputArtifacts) && node.inputArtifacts.length > 0;
+
+/**
+ * 15：把节点输入中的产物字段换成上游产物的短期读取地址（只含编排器写入的产物 ID，
+ * 用户输入里同名字段不会被当作产物引用）。签发时刻与附件一致，重试时请求体不变。
+ */
+async function withArtifactUrls(
+  deps: ExecDeps,
+  node: { inputArtifacts: unknown },
+  input: Record<string, unknown>,
+  issuedAt: Date,
+): Promise<Record<string, unknown>> {
+  const refs = (node.inputArtifacts ?? []) as { key: string; artifactIds: string[] }[];
+  if (refs.length === 0) return input;
+  if (!deps.artifactKey) throw new Error('未配置产物签名密钥');
+  const ids = refs.flatMap((r) => r.artifactIds);
+  const rows = await deps.db.artifact.findMany({
+    where: { id: { in: ids }, scanStatus: 'CLEAN' },
+    select: { id: true, name: true, mimeType: true, size: true },
+  });
+  const out = { ...input };
+  for (const r of refs)
+    out[r.key] = r.artifactIds.map((id) => {
+      const a = rows.find((x) => x.id === id);
+      if (!a) throw new Error(`上游产物 ${id} 已不可用`);
+      return {
+        name: a.name,
+        mimeType: a.mimeType,
+        size: a.size,
+        url: signedArtifactUrl(
+          deps.artifactKey!,
+          deps.publicApiBaseUrl,
+          a.id,
+          JOB_LIMITS.attachmentUrlTtlMs,
+          issuedAt.getTime(),
+        ).url,
+      };
+    });
+  return out;
 }

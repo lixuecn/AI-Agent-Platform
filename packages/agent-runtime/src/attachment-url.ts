@@ -52,3 +52,29 @@ export function verifyAttachmentSignature(
   const given = Buffer.from(sig);
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
+
+// ───────────── 15：上游产物的短期读取地址（发给工作流下游节点） ─────────────
+
+/** 产物读取地址的签名密钥：与附件分开派生，两类地址的签名不能互换。 */
+export function artifactUrlKey(masterKeyBase64: string): Buffer {
+  return Buffer.from(
+    hkdfSync('sha256', Buffer.from(masterKeyBase64, 'base64'), '', 'artifact-read-url:v1', 32),
+  );
+}
+
+/** 生成读取地址：`<apiBase>/artifacts/<id>/agent-content?exp=<秒>&sig=<签名>`。 */
+export function signedArtifactUrl(
+  key: Buffer,
+  apiBaseUrl: string,
+  artifactId: string,
+  ttlMs: number,
+  now = Date.now(),
+): { url: string; expiresAt: Date } {
+  const exp = Math.floor((now + ttlMs) / 1000);
+  const sig = signAttachment(key, artifactId, exp);
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  return {
+    url: `${base}/artifacts/${artifactId}/agent-content?exp=${exp}&sig=${sig}`,
+    expiresAt: new Date(exp * 1000),
+  };
+}

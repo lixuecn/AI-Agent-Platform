@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { RunWorkflowView } from './workflow';
 import type { ArtifactView } from './delivery';
 import { DATA_POLICIES, EXECUTION_MODES } from './registry';
 import type { MatchFilterReason } from './marketplace';
@@ -249,6 +250,14 @@ export interface AttachmentView {
   createdAt: string;
 }
 
+/** 服务版本声明的超时（秒）：limits.timeoutSeconds，其次快照里的 timeoutSeconds，默认 60（13 派发与 15 期限共用）。 */
+export function agentTimeoutSeconds(limits: unknown, snapshot: unknown): number {
+  const l = (limits ?? {}) as { timeoutSeconds?: unknown };
+  const s = (snapshot ?? {}) as { timeoutSeconds?: unknown };
+  if (typeof l.timeoutSeconds === 'number') return l.timeoutSeconds;
+  return typeof s.timeoutSeconds === 'number' ? s.timeoutSeconds : 60;
+}
+
 // ───────────── 报价（REQ-001） ─────────────
 
 const capabilityId = z.string().regex(/^[a-z]+(\.[a-z_]+)+$/, '能力 ID 格式不正确');
@@ -257,8 +266,11 @@ export const quoteRequestSchema = z
   .object({
     title: z.string().trim().min(1, '请填写标题').max(100, '标题最多 100 个字符'),
     description: z.string().trim().min(1, '请填写需求描述').max(10_000, '描述最多 10000 个字符'),
-    mode: z.enum(['agent', 'auto'], '执行方式不正确'),
+    mode: z.enum(['agent', 'auto', 'template'], '执行方式不正确'),
     agentId: z.string().uuid('服务 ID 不正确').optional(),
+    /** 15：模板任务（mode = template）使用的工作流与版本（不填版本取最新） */
+    workflowId: z.string().uuid('工作流 ID 不正确').optional(),
+    workflowVersion: z.number().int().min(1).optional(),
     agentVersion: z.number().int().min(1).optional(),
     /** P0 自动匹配只支持单能力 */
     requiredCapabilities: z
@@ -280,6 +292,8 @@ export const quoteRequestSchema = z
       ctx.addIssue({ code: 'custom', path: ['agentId'], message: '请选择服务' });
     if (v.mode === 'auto' && !v.requiredCapabilities?.length)
       ctx.addIssue({ code: 'custom', path: ['requiredCapabilities'], message: '请选择所需能力' });
+    if (v.mode === 'template' && !v.workflowId)
+      ctx.addIssue({ code: 'custom', path: ['workflowId'], message: '请选择工作流模板' });
   });
 export type QuoteRequest = z.input<typeof quoteRequestSchema>;
 export type QuoteRequestParsed = z.output<typeof quoteRequestSchema>;
@@ -293,10 +307,16 @@ export interface DataRecipient {
   fields: string[];
   /** 发送的附件（文件名） */
   attachments: { id: string; filename: string }[];
+  /** 15：模板任务中该接收方对应的节点，以及会收到的上游输出 */
+  nodeId?: string;
+  nodeLabel?: string;
+  upstream?: { nodeId: string; nodeLabel: string; kind: 'text' | 'json' | 'artifacts' }[];
 }
 
 export interface QuoteAssignmentView {
   subtaskKey: string;
+  /** 15：模板节点的展示名称 */
+  label?: string;
   capabilityId: string;
   agentId: string;
   agentName: string;
@@ -330,6 +350,8 @@ export interface QuoteView {
   availableCredits: number;
   dataRecipients: DataRecipient[];
   requiresConfirmation: true;
+  /** 15：模板任务的工作流版本 */
+  workflow?: { workflowId: string; versionId: string; version: number; name: string };
 }
 
 /** 无候选（422 NO_MATCHING_AGENT）的详情：过滤原因统计，不虚构候选。 */
@@ -389,6 +411,8 @@ export const RUN_EVENT_TYPES = [
   // 14：产物处理中（调用已成功、节点等待产物入库）与产物可用
   'node.artifacts_processing',
   'artifact.created',
+  // 15：工作流节点跳过（上游必需节点失败或 Run 已停止）
+  'node.skipped',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -426,12 +450,15 @@ export type DispatchJobData = { kind: 'dispatch'; nodeRunId: string };
 export type StatusJobData = { kind: 'status'; invocationId: string; pollNo: number };
 export type ArtifactIngestJobData = { kind: 'artifact-ingest'; nodeRunId: string };
 export type RecoveryJobData = { kind: 'tick' };
+/** 15：工作流编排（受理后启动、节点终态后推进；载荷只含 Run ID） */
+export type WorkflowControlJobData = { kind: 'advance'; runId: string };
 
 export const OUTBOX_TOPICS = [
   'agent-dispatch',
   'agent-status',
   'artifact-ingest',
   'settlement',
+  'workflow-control',
 ] as const;
 export type OutboxTopic = (typeof OUTBOX_TOPICS)[number];
 
@@ -457,7 +484,7 @@ export interface JobSummaryView {
   status: JobStatus;
   /** 当前 Run 的状态：Job 停在“执行中”时据此区分结果待核对、取消中（CR 第 3 轮 N-05） */
   currentRunStatus: RunStatus | null;
-  mode: 'agent' | 'auto';
+  mode: 'agent' | 'auto' | 'template';
   agentNames: string[];
   budgetCredits: number;
   quotedTotalCredits: number;
@@ -502,6 +529,9 @@ export interface NodeRunView {
   simulated: boolean | null;
   /** 14：调用已成功、产物入库中（节点子状态“产物处理中”） */
   processingArtifacts: boolean;
+  /** 15：模板节点的展示名称与是否必需 */
+  label: string | null;
+  required: boolean;
   errorCode: string | null;
   errorMessage: string | null;
   startedAt: string | null;
@@ -536,6 +566,8 @@ export interface RunView {
   lastSeq: number;
   /** 14：已入库（CLEAN）的产物 */
   artifacts: ArtifactView[];
+  /** 15：模板任务的冻结工作流（单服务任务为 null） */
+  workflow: RunWorkflowView | null;
 }
 
 export interface AssignmentView {

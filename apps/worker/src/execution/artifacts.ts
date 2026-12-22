@@ -203,13 +203,16 @@ export async function ingestArtifacts(deps: IngestDeps, nodeRunId: string): Prom
 async function gateOf(deps: IngestDeps, node: NodeRef): Promise<'open' | IngestResult> {
   const cur = await deps.db.nodeRun.findUnique({
     where: { id: node.id },
-    select: { status: true, run: { select: { status: true } } },
+    select: { status: true, run: { select: { status: true, workflowVersionId: true } } },
   });
   if (!cur || !OPEN_NODE.includes(cur.status)) {
     await discardPending(deps.db, node.id);
     return 'skipped';
   }
   if (INGESTING_RUN.includes(cur.run.status)) return 'open';
+  // 模板任务因其他分支结果不明转为 UNKNOWN_OUTCOME：已成功调用的产物继续入库，保留交付证据与节点检查点；
+  // Run 保持结果不明与冻结，编排器不会再启动新节点（R2-I02）
+  if (cur.run.status === 'UNKNOWN_OUTCOME' && cur.run.workflowVersionId) return 'open';
   const r = await deps.db.$transaction(async (tx) => {
     const run = await runs.lockRun(tx, node.runId);
     if (!run) return 'skipped' as const;
@@ -253,7 +256,7 @@ async function completeInTx(tx: Tx, run: runs.LockedRun, node: NodeRef): Promise
     await runs.cancelRun(tx, run);
     return 'cancelled';
   }
-  await runs.succeedRun(tx, run);
+  await runs.afterNodeSucceeded(tx, run, node.id);
   return 'succeeded';
 }
 
@@ -289,7 +292,7 @@ async function reject(
       await runs.cancelRun(tx, run);
       return 'cancelled' as const;
     }
-    await runs.failRun(tx, run, { errorCode: 'ARTIFACT_REJECTED', message });
+    await runs.failNode(tx, run, node, { errorCode: 'ARTIFACT_REJECTED', message });
     return 'rejected' as const;
   });
   if (r !== 'skipped') {

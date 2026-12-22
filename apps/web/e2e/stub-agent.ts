@@ -84,7 +84,11 @@ export async function startStubAgent(): Promise<StubAgent> {
 }
 
 /** 直接写库发布指向桩服务的服务（凭据用 E2E 主密钥加密，授权给 127.0.0.1）。 */
-export async function publishStubAgent(stub: StubAgent, tag: string): Promise<string> {
+export async function publishStubAgent(
+  stub: StubAgent,
+  tag: string,
+  capabilities: string[] = ['text.copywrite'],
+): Promise<string> {
   const prisma = createPrismaClient(rootEnv().DATABASE_URL_TEST!);
   try {
     await registry.seedCapabilities(prisma);
@@ -158,7 +162,11 @@ export async function publishStubAgent(stub: StubAgent, tag: string): Promise<st
           },
         },
         capabilities: {
-          create: [{ capabilityId: 'text.copywrite', inputSchema, outputSchema: {} }],
+          create: capabilities.map((capabilityId) => ({
+            capabilityId,
+            inputSchema,
+            outputSchema: {},
+          })),
         },
       },
     });

@@ -3,14 +3,17 @@ import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   IDEMPOTENCY_HEADER,
+  JOB_LIMITS,
   runChannel,
   type RunEventType,
   SESSION_COOKIE,
   type StorageDriver,
 } from '@agent-studio/contracts';
+import { artifactUrlKey, signedArtifactUrl } from '@agent-studio/agent-runtime';
 import { pricing, runs } from '@agent-studio/database';
 import { RunEventsHub } from '../src/delivery/run-events.hub.js';
 import { RunStreamService } from '../src/delivery/run-stream.service.js';
@@ -603,5 +606,57 @@ describe('14 REQ-003 / REQ-005 快照与产物交付', () => {
     await r.storage.delete(r.md.storageKey!);
     const gone = await get(user, r.md.id);
     expect(gone.status).toBe(410);
+  });
+
+  it('15 CR S-03：下游服务读取上游产物（agent-content）：有效签名 200 + 安全头；换产物、篡改、过期、未入库 404；对象缺失 410；不需要会话', async () => {
+    const r = await withArtifacts();
+    const key = artifactUrlKey(MASTER);
+    const urlOf = (id: string, now = Date.now()) => {
+      const u = new URL(
+        signedArtifactUrl(key, 'http://x/api/v1', id, JOB_LIMITS.attachmentUrlTtlMs, now).url,
+      );
+      return { path: u.pathname, exp: u.searchParams.get('exp')!, sig: u.searchParams.get('sig')! };
+    };
+    const anon = request(app.getHttpServer());
+    const fetch = (path: string, exp: string, sig: string) =>
+      anon
+        .get(path)
+        .query({ exp, sig })
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+
+    const ok = urlOf(r.png.id);
+    const res = await fetch(ok.path, ok.exp, ok.sig);
+    expect(res.status).toBe(200);
+    expect((res.body as Buffer).equals(PNG)).toBe(true);
+    expect(res.headers['content-type']).toBe('image/png');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['cache-control']).toBe('private, no-store');
+    expect(res.headers['content-disposition']).toMatch(/^attachment;/);
+    expect(res.headers['content-security-policy']).toContain('sandbox');
+
+    // 用 png 的签名读取其他产物
+    expect((await fetch(ok.path.replace(r.png.id, r.md.id), ok.exp, ok.sig)).status).toBe(404);
+    // 篡改签名
+    expect(
+      (await fetch(ok.path, ok.exp, `${ok.sig.slice(0, -1)}${ok.sig.endsWith('0') ? '1' : '0'}`))
+        .status,
+    ).toBe(404);
+    // 过期
+    const old = urlOf(r.png.id, Date.now() - 2 * JOB_LIMITS.attachmentUrlTtlMs);
+    expect((await fetch(old.path, old.exp, old.sig)).status).toBe(404);
+    // 未入库、被拒绝
+    for (const a of [r.pending, r.rejected]) {
+      const u = urlOf(a.id);
+      expect((await fetch(u.path, u.exp, u.sig)).status).toBe(404);
+    }
+    // 对象缺失
+    await r.storage.delete(r.md.storageKey!);
+    const md = urlOf(r.md.id);
+    expect((await fetch(md.path, md.exp, md.sig)).status).toBe(410);
   });
 });

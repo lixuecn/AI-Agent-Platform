@@ -18,6 +18,7 @@
     "@agent-studio/database": "workspace:*",
     "@agent-studio/service-governance": "workspace:*",
     "@agent-studio/tools": "workspace:*",
+    "@agent-studio/workflow-engine": "workspace:*",
     "bullmq": "^6.8.0",
     "ioredis": "^6.2.0",
     "pino": "^10.4.0",

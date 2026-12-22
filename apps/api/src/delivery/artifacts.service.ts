@@ -1,12 +1,15 @@
 import type { Readable } from 'node:stream';
 import { Inject, Injectable } from '@nestjs/common';
+import { artifactUrlKey, verifyAttachmentSignature } from '@agent-studio/agent-runtime';
 import {
   type ArtifactListView,
   artifactPreviewKind,
   type ArtifactView,
   ErrorCode,
+  JOB_LIMITS,
   type StorageDriver,
 } from '@agent-studio/contracts';
+import { ENV, type Env } from '../config/env.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
 import { STORAGE } from '../storage/storage.module.js';
@@ -61,10 +64,17 @@ export const ARTIFACT_VIEW_SELECT = {
 /** 14 DES-004：产物列表与下载（只对任务 owner，只交付 CLEAN 产物）。 */
 @Injectable()
 export class ArtifactsService {
+  private readonly agentUrlKey: Buffer | null;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(STORAGE) private readonly storage: StorageDriver,
-  ) {}
+    @Inject(ENV) env: Env,
+  ) {
+    this.agentUrlKey = env.CREDENTIALS_MASTER_KEY
+      ? artifactUrlKey(env.CREDENTIALS_MASTER_KEY)
+      : null;
+  }
 
   private get db() {
     return this.prisma.client;
@@ -101,6 +111,38 @@ export class ArtifactsService {
       },
     });
     if (!a || a.ownerId !== userId || a.scanStatus !== 'CLEAN' || !a.storageKey) throw notFound();
+    return this.read(a as typeof a & { storageKey: string });
+  }
+
+  /**
+   * 15：工作流下游服务读取上游产物（只凭 Worker 签发的短期签名，不需要平台会话）。
+   * 签名无效或过期、产物未入库一律 404（不区分原因）。
+   */
+  async openForAgent(
+    id: string,
+    exp: unknown,
+    sig: unknown,
+  ): Promise<{ name: string; mimeType: string; size: number; stream: Readable }> {
+    const denied = () => new AppException(ErrorCode.NOT_FOUND, '产物不存在或链接已过期');
+    if (
+      !this.agentUrlKey ||
+      !verifyAttachmentSignature(this.agentUrlKey, id, exp, sig, JOB_LIMITS.attachmentUrlTtlMs)
+    )
+      throw denied();
+    const a = await this.db.artifact.findUnique({
+      where: { id },
+      select: { scanStatus: true, storageKey: true, name: true, mimeType: true, size: true },
+    });
+    if (!a || a.scanStatus !== 'CLEAN' || !a.storageKey) throw denied();
+    return this.read(a as typeof a & { storageKey: string });
+  }
+
+  private async read(a: {
+    storageKey: string;
+    name: string;
+    mimeType: string | null;
+    size: number | null;
+  }): Promise<{ name: string; mimeType: string; size: number; stream: Readable }> {
     let stream: Readable;
     try {
       stream = await this.storage.get(a.storageKey);

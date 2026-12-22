@@ -2,7 +2,7 @@ import { Controller, Get, Headers, Param, ParseUUIDPipe, Query, Req, Res } from 
 import type { Request, Response } from 'express';
 import { type ArtifactListView, ErrorCode } from '@agent-studio/contracts';
 import type { AuthUser } from '../auth/auth.types.js';
-import { CurrentUser } from '../auth/decorators.js';
+import { CurrentUser, Public, SkipSession } from '../auth/decorators.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { ArtifactsService } from './artifacts.service.js';
 import { parseCursor, RunStreamService } from './run-stream.service.js';
@@ -45,6 +45,31 @@ export class RunDeliveryController {
 @Controller('artifacts')
 export class ArtifactsController {
   constructor(private readonly artifacts: ArtifactsService) {}
+
+  /** 15：工作流下游服务读取上游产物：只凭短期签名，不解析平台会话；一律作为附件下载。 */
+  @Get(':id/agent-content')
+  @Public()
+  @SkipSession()
+  async agentContent(
+    @Param('id', uuid()) id: string,
+    @Query('exp') exp: unknown,
+    @Query('sig') sig: unknown,
+    @Res() res: Response,
+  ): Promise<void> {
+    const f = await this.artifacts.openForAgent(id, exp, sig);
+    res.setHeader('Content-Type', f.mimeType);
+    res.setHeader('Content-Length', String(f.size));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+    );
+    f.stream.on('error', () => res.destroy());
+    res.on('close', () => f.stream.destroy());
+    f.stream.pipe(res);
+  }
 
   @Get(':id/download')
   async download(

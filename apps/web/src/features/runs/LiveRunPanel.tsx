@@ -10,6 +10,7 @@ import {
   RUN_STATUS_COLORS,
   RUN_STATUS_LABELS,
 } from '../jobs/labels';
+import { type GraphNodeState, WorkflowGraph } from '../workflows/WorkflowGraph';
 import { ArtifactList } from './ArtifactList';
 import { SafeMarkdown } from './SafeMarkdown';
 import type { StreamState } from './useLiveRun';
@@ -24,10 +25,20 @@ function nodeStatusTag(n: NodeRunView) {
   return <Tag>{NODE_STATUS_LABELS[n.status]}</Tag>;
 }
 
-function NodeCard({ n }: { n: NodeRunView }) {
+const nodeName = (n: NodeRunView) => n.label ?? `节点 ${n.nodeKey}`;
+
+function NodeCard({ n, template }: { n: NodeRunView; template?: boolean }) {
   const inv = n.invocation;
+  const title = template
+    ? `${nodeName(n)}${n.required ? '' : '（可选）'} · ${n.agentName} v${n.version}`
+    : `${n.agentName} v${n.version}`;
   return (
-    <Card size="small" title={`${n.agentName} v${n.version}`} extra={nodeStatusTag(n)}>
+    <Card
+      size="small"
+      title={title}
+      extra={nodeStatusTag(n)}
+      data-testid={template ? `node-card-${n.nodeKey}` : undefined}
+    >
       <Flex vertical gap={8}>
         {n.errorMessage && (
           <Alert type="error" showIcon message={n.errorMessage} description={n.errorCode} />
@@ -84,6 +95,12 @@ function NodeCard({ n }: { n: NodeRunView }) {
 function progressText(run: RunView): string {
   const done = run.nodes.filter((n) => n.status === 'SUCCEEDED' || n.status === 'SKIPPED').length;
   const base = `已完成节点 ${done} / ${run.nodes.length}`;
+  if (run.workflow) {
+    const running = run.nodes.filter((n) =>
+      ['READY', 'RUNNING', 'WAITING_EXTERNAL'].includes(n.status),
+    );
+    if (running.length > 0) return `${base}，进行中：${running.map(nodeName).join('、')}`;
+  }
   if (run.nodes.some((n) => n.processingArtifacts)) return `${base}，产物处理中`;
   if (run.status === 'WAITING_EXTERNAL') return `${base}，等待服务方结果`;
   if (run.status === 'RETRY_WAIT') return `${base}，等待重试`;
@@ -124,7 +141,7 @@ function EventLog({ run, events }: { run: RunView; events: RunEventView[] }) {
             aria-label="按节点筛选"
             options={[
               { value: '', label: '全部节点' },
-              ...run.nodes.map((n) => ({ value: n.nodeKey, label: `节点 ${n.nodeKey}` })),
+              ...run.nodes.map((n) => ({ value: n.nodeKey, label: nodeName(n) })),
             ]}
           />
         )
@@ -146,6 +163,64 @@ function EventLog({ run, events }: { run: RunView; events: RunEventView[] }) {
         }))}
       />
     </Card>
+  );
+}
+
+/**
+ * 模板任务运行图（15 REQ-005）：冻结版本的只读图，节点颜色随实时快照变化；
+ * 点击节点查看结果、调用与错误（刷新后由快照恢复）。
+ */
+function RunGraph({ run }: { run: RunView }) {
+  const wf = run.workflow!;
+  const [selected, setSelected] = useState<string | null>(null);
+  const states = useMemo<Record<string, GraphNodeState>>(
+    () =>
+      Object.fromEntries(
+        run.nodes.map((n) => [
+          n.nodeKey,
+          {
+            status: n.status,
+            processing: n.processingArtifacts,
+            unknown: n.invocation?.status === 'UNKNOWN',
+          },
+        ]),
+      ),
+    [run.nodes],
+  );
+  const subtitles = useMemo(
+    () => Object.fromEntries(run.nodes.map((n) => [n.nodeKey, `${n.agentName} v${n.version}`])),
+    [run.nodes],
+  );
+  // 默认显示：选中的节点；否则失败的节点；否则最终输出节点
+  const focus =
+    run.nodes.find((n) => n.nodeKey === selected) ??
+    run.nodes.find((n) => n.status === 'FAILED') ??
+    run.nodes.find((n) => wf.outputNodeIds.includes(n.nodeKey) && n.status === 'SUCCEEDED') ??
+    null;
+  return (
+    <Flex vertical gap={12}>
+      <Typography.Text type="secondary">
+        工作流：{wf.name}（v{wf.version}）
+        {wf.deadlineAt ? `，最晚 ${time(wf.deadlineAt)} 结束` : ''}
+      </Typography.Text>
+      <WorkflowGraph
+        definition={wf.definition}
+        states={states}
+        subtitles={subtitles}
+        selected={focus?.nodeKey ?? null}
+        onSelect={setSelected}
+      />
+      {focus ? (
+        <>
+          <NodeCard n={focus} template />
+          <Card size="small" title={`${nodeName(focus)} 的产物`}>
+            <ArtifactList items={run.artifacts.filter((x) => x.nodeKey === focus.nodeKey)} />
+          </Card>
+        </>
+      ) : (
+        <Typography.Text type="secondary">点击节点查看结果与调用详情</Typography.Text>
+      )}
+    </Flex>
   );
 }
 
@@ -206,10 +281,8 @@ export function LiveRunPanel({
           </Descriptions.Item>
         )}
       </Descriptions>
-      {run.nodes.map((n) => (
-        <NodeCard key={n.id} n={n} />
-      ))}
-      <Card size="small" title="产物">
+      {run.workflow ? <RunGraph run={run} /> : run.nodes.map((n) => <NodeCard key={n.id} n={n} />)}
+      <Card size="small" title={run.workflow ? '全部产物' : '产物'}>
         <ArtifactList items={run.artifacts} />
       </Card>
       <EventLog run={run} events={events} />

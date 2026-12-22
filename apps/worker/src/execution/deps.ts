@@ -1,5 +1,5 @@
 import type { AgentGateway, GatewayTarget, SafeHttpClient } from '@agent-studio/agent-gateway';
-import type { StorageDriver } from '@agent-studio/contracts';
+import { agentTimeoutSeconds, type StorageDriver } from '@agent-studio/contracts';
 import type { PrismaClient } from '@agent-studio/database';
 import type { Logger } from 'pino';
 
@@ -13,6 +13,8 @@ export interface ExecDeps {
   logger: Logger;
   /** 附件签名密钥（由凭据主密钥派生）；未配置时有附件的任务无法外发 */
   attachmentKey: Buffer | null;
+  /** 15：上游产物读取地址的签名密钥（与附件分开派生）；未配置时引用产物的节点无法外发 */
+  artifactKey?: Buffer | null;
   /** 外部 Agent 可访问的平台 API 地址（附件读取） */
   publicApiBaseUrl: string;
   /** 事件事务提交后发布 Run 通知（14 SSE）；失败只告警，订阅方按序号补拉 */
@@ -35,7 +37,6 @@ interface VersionRow {
 export function targetOf(v: VersionRow, capabilityId: string): GatewayTarget {
   if (!v.endpoint) throw new Error('版本缺少 Endpoint');
   const snap = (v.snapshot ?? {}) as Record<string, unknown>;
-  const limits = (v.limits ?? {}) as { timeoutSeconds?: number };
   const cap = v.capabilities.find((c) => c.capabilityId === capabilityId) ?? v.capabilities[0];
   const types = snap.allowedArtifactTypes;
   return {
@@ -49,8 +50,7 @@ export function targetOf(v: VersionRow, capabilityId: string): GatewayTarget {
     inputSchema: cap?.inputSchema ?? {},
     outputSchema: cap?.outputSchema ?? {},
     allowedArtifactTypes: Array.isArray(types) ? (types as string[]) : ['text'],
-    timeoutSeconds:
-      limits.timeoutSeconds ?? (typeof snap.timeoutSeconds === 'number' ? snap.timeoutSeconds : 60),
+    timeoutSeconds: agentTimeoutSeconds(v.limits, v.snapshot),
     idempotencySupported: snap.idempotencySupported === true,
   };
 }

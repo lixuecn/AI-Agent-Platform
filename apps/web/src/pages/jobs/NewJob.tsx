@@ -26,6 +26,7 @@ import { requestQuote, uploadAttachment } from '../../features/jobs/api';
 import { QuoteConfirm } from '../../features/jobs/QuoteConfirm';
 import { useMarketAgent } from '../../features/marketplace/api';
 import { useCapabilities } from '../../features/registry/api';
+import { useWorkflow } from '../../features/workflows/api';
 import { ApiError } from '../../lib/api-client';
 import { usePageTitle } from '../../lib/use-page-title';
 
@@ -102,14 +103,19 @@ function errorText(e: unknown): { message: string; details: string[] } {
   return { message: '请求失败，请稍后重试', details: [] };
 }
 
-/** 发布任务（13 REQ-014.02）：填写需求与输入 → 报价 → 确认外发 → 提交。 */
+type Mode = 'agent' | 'auto' | 'template';
+
+/** 发布任务（13 REQ-014.02；15 模板任务）：填写需求与输入 → 报价 → 确认外发 → 提交。 */
 export function NewJob() {
   usePageTitle('发布任务');
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const agentId = params.get('agentId');
-  const [mode, setMode] = useState<'agent' | 'auto'>(agentId ? 'agent' : 'auto');
+  const workflowId = params.get('workflowId');
+  const [mode, setMode] = useState<Mode>(workflowId ? 'template' : agentId ? 'agent' : 'auto');
   const agent = useMarketAgent(agentId ?? '', !!agentId);
+  const workflow = useWorkflow(workflowId);
+  const template = mode === 'template' ? workflow.data : undefined;
   const caps = useCapabilities();
   const [form] = Form.useForm<FormValues>();
   // 受控文件列表是附件的唯一来源（CR）：已移除项的迟到上传结果被 antd 忽略，
@@ -149,7 +155,11 @@ export function NewJob() {
       title: v.title,
       description: v.description,
       mode,
-      ...(mode === 'agent' ? { agentId: agentId! } : { requiredCapabilities: [v.capabilityId!] }),
+      ...(mode === 'agent'
+        ? { agentId: agentId! }
+        : mode === 'template'
+          ? { workflowId: workflowId! }
+          : { requiredCapabilities: [v.capabilityId!] }),
       input,
       attachmentIds: attachments.map((a) => a.id),
       budgetCredits: v.budgetCredits,
@@ -194,10 +204,11 @@ export function NewJob() {
           <Form.Item label="执行方式">
             <Segmented
               value={mode}
-              onChange={(v) => setMode(v as 'agent' | 'auto')}
+              onChange={(v) => setMode(v as Mode)}
               options={[
                 { value: 'agent', label: '指定服务', disabled: !agentId },
                 { value: 'auto', label: '自动匹配' },
+                { value: 'template', label: '工作流模板', disabled: !workflowId },
               ]}
             />
           </Form.Item>
@@ -213,6 +224,29 @@ export function NewJob() {
               ) : (
                 <Typography.Text type="danger">
                   服务不存在或不可用，<Link to="/agents">返回市场</Link>
+                </Typography.Text>
+              )}
+            </Form.Item>
+          )}
+          {mode === 'template' && (
+            <Form.Item
+              label="工作流模板"
+              extra="每个节点由匹配选出的服务执行，报价为各节点服务费之和加平台费"
+            >
+              {workflow.isLoading ? (
+                <Typography.Text type="secondary">加载中…</Typography.Text>
+              ) : template ? (
+                <Flex vertical gap={4}>
+                  <Typography.Text strong data-testid="template-name">
+                    {template.name}（v{template.version}）
+                  </Typography.Text>
+                  <Typography.Text type="secondary">
+                    {template.nodes.map((n) => n.label).join(' → ')}
+                  </Typography.Text>
+                </Flex>
+              ) : (
+                <Typography.Text type="danger">
+                  模板不存在，<Link to="/workflows">返回工作流</Link>
                 </Typography.Text>
               )}
             </Form.Item>
@@ -298,7 +332,9 @@ export function NewJob() {
             type="primary"
             htmlType="submit"
             loading={quoting}
-            disabled={(mode === 'agent' && !detail) || uploading}
+            disabled={
+              (mode === 'agent' && !detail) || (mode === 'template' && !template) || uploading
+            }
           >
             获取报价
           </Button>

@@ -29,7 +29,7 @@ export function isNavVisible(item: NavItem, roles: readonly Role[] | undefined):
 }
 
 /** 已实现的页面（其余先显示“建设中”）。 */
-const IMPLEMENTED = new Set(['/account/credits', '/developer', '/agents', '/jobs']);
+const IMPLEMENTED = new Set(['/account/credits', '/developer', '/agents', '/jobs', '/workflows']);
 
 const DEVELOPER_ONLY: readonly Role[] = ['DEVELOPER'];
 
@@ -101,6 +101,9 @@ export const JOB_ROUTES = {
   /** 14：单次执行（Run）详情 */
   run: '/runs/:id',
 } as const;
+
+/** 15：工作流模板（需要登录，与主导航一致）。 */
+export const WORKFLOW_ROUTES = { list: '/workflows' } as const;
 
 /** 12：公开市场（游客可访问）。 */
 export const MARKET_ROUTES = { list: '/agents', detail: '/agents/:id' } as const;

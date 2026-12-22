@@ -22,6 +22,8 @@ export interface RecoveryReport {
   repolled: number;
   /** 14：补投丢失的产物入库 */
   reingested: number;
+  /** 15：补投丢失的工作流推进（含超时检查） */
+  advanced: number;
   cancelled: number;
   expiredQuotes: number;
   orphans: number;
@@ -46,6 +48,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     redispatched: 0,
     repolled: 0,
     reingested: 0,
+    advanced: 0,
     cancelled: 0,
     expiredQuotes: 0,
     orphans: 0,
@@ -135,7 +138,8 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     await db.$transaction(async (tx) => {
       const run = await runs.lockRun(tx, node.runId);
       if (!run) return;
-      if (replay && run.status === 'RUNNING') {
+      // 模板任务失败中或已过总期限：不再重放（不发起新调用），按无法安全重放转为结果不明（CR B-01、B-03）
+      if (replay && run.status === 'RUNNING' && !runs.isWorkflowFailing(run, now)) {
         const ok = await runs.transition(
           tx,
           'invocation',
@@ -152,7 +156,8 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
         );
         if (!ok) return;
         // 中断前的请求可能仍在远端执行：不释放占用，重放时由派发原子接管（N-02）
-        await runs.transition(tx, 'run', run.id, 'RETRY_WAIT');
+        // 模板任务的 Run 状态保持 RUNNING，由节点状态表达（15 DES-004）
+        if (!runs.isWorkflowRun(run)) await runs.transition(tx, 'run', run.id, 'RETRY_WAIT');
         await runs.appendRunEvent(tx, run.id, 'invocation.retrying', {
           nodeId: node.nodeKey,
           attemptNo: inv.attemptCount,
@@ -287,6 +292,61 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
       `artifact:${n.id}:rec:${now}`,
     );
     report.reingested += 1;
+  }
+
+  // 补投丢失的工作流推进（15）：模板 Run 长时间没有变化且没有可推进的节点（推进任务丢失），
+  // 或已超过整体期限（由编排器以 WORKFLOW_TIMEOUT 中止）；最近有推进任务时不补投
+  const stalled = await db.run.findMany({
+    where: {
+      workflowVersionId: { not: null },
+      status: { in: ['QUEUED', 'RUNNING'] },
+      OR: [
+        // 已过期且尚未中止（中止后 errorCode 已写入，进行中的调用结束时由节点终态推进收尾）
+        { deadlineAt: { lt: new Date(now) }, errorCode: null },
+        {
+          updatedAt: { lt: lostBefore },
+          nodeRuns: { none: { status: { in: ['READY', 'RUNNING', 'WAITING_EXTERNAL'] } } },
+        },
+        // 失败中（标记已写入）但仍有待停止的节点：失败推进或停止推进丢失时补投，否则 Run 无法收尾（R2-B02）
+        {
+          errorCode: { not: null },
+          nodeRuns: {
+            some: {
+              OR: [
+                { status: { in: ['PENDING', 'READY'] } },
+                {
+                  status: 'RUNNING',
+                  OR: [
+                    { invocation: null },
+                    { invocation: { status: { in: ['PREPARED', 'RETRY_WAIT'] } } },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      ],
+    },
+    select: { id: true, deadlineAt: true },
+    take: 100,
+  });
+  for (const r of stalled) {
+    // 已过总期限：只认期限之后写入的推进任务（之前已执行完的推进不会做超时中止，CR B-03）。
+    // 仍 PENDING 的推进尚未执行，投递后执行时会看到期限已过而中止，因此同样视为有效
+    // 去重键带本轮时刻：同一 Run 可多次补投；编排器在行锁内复核状态，重复推进是幂等的
+    const since =
+      r.deadlineAt && r.deadlineAt.getTime() <= now
+        ? new Date(Math.max(lostBefore.getTime(), r.deadlineAt.getTime()))
+        : lostBefore;
+    const recent = await db.outboxEvent.count({
+      where: {
+        dedupKey: { startsWith: `wf:${r.id}:` },
+        OR: [{ status: 'PENDING' }, { createdAt: { gt: since } }],
+      },
+    });
+    if (recent > 0) continue;
+    await runs.enqueueAdvance(db, r.id, `rec:${now}`);
+    report.advanced += 1;
   }
 
   // 3. 已请求取消、没有在途调用的 Run

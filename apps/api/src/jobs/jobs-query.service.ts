@@ -15,7 +15,8 @@ import {
   type RunStatus,
   type RunView,
 } from '@agent-studio/contracts';
-import type { Prisma } from '@agent-studio/database';
+import { type Prisma, workflows } from '@agent-studio/database';
+import { compileWorkflow } from '@agent-studio/workflow-engine';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
 import { ARTIFACT_VIEW_SELECT, artifactView } from '../delivery/artifacts.service.js';
@@ -110,7 +111,7 @@ export class JobsQueryService {
         title: j.title,
         status: j.status as JobStatus,
         currentRunStatus: (j.currentRun?.status ?? null) as RunStatus | null,
-        mode: j.mode === 'AGENT' ? 'agent' : 'auto',
+        mode: modeOf(j.mode),
         agentNames: (j.currentRun?.assignments ?? []).map((a) =>
           nameOf(a.agentVersion.snapshot, a.agentVersion.agent.name),
         ),
@@ -153,7 +154,7 @@ export class JobsQueryService {
       title: job.title,
       status: job.status as JobStatus,
       currentRunStatus: (current?.status ?? null) as RunStatus | null,
-      mode: job.mode === 'AGENT' ? 'agent' : 'auto',
+      mode: modeOf(job.mode),
       agentNames: job.subtasks.flatMap((s) =>
         s.assignments
           .filter((a) => a.runId === job.currentRunId)
@@ -208,6 +209,7 @@ export class JobsQueryService {
             job: { select: { ownerId: true } },
             quote: { select: { total: true } },
             hold: true,
+            workflowVersion: { include: { workflow: { select: { name: true } } } },
             // 快照只带最近 500 条事件；更早的历史由 SSE 从头补齐（14 REQ-003）
             events: { orderBy: { seq: 'desc' }, take: 500 },
             artifacts: {
@@ -254,9 +256,12 @@ export class JobsQueryService {
       nodes: run.nodeRuns.map((n) => {
         const av = n.assignment.agentVersion;
         const inv = n.invocation;
+        const def = (n.definition ?? null) as { label?: string | null; required?: boolean } | null;
         return {
           id: n.id,
           nodeKey: n.nodeKey,
+          label: def?.label ?? null,
+          required: def?.required !== false,
           capabilityId: n.assignment.subtask.capabilityId,
           agentId: av.agentId,
           agentName: nameOf(av.snapshot, av.agent.name),
@@ -309,9 +314,23 @@ export class JobsQueryService {
         .reverse(),
       lastSeq: run.lastEventSeq,
       artifacts: run.artifacts.map(artifactView),
+      workflow: run.workflowVersion
+        ? {
+            workflowId: run.workflowVersion.workflowId,
+            versionId: run.workflowVersion.id,
+            version: run.workflowVersion.version,
+            name: run.workflowVersion.workflow.name,
+            definition: workflows.definitionOf(run.workflowVersion),
+            outputNodeIds: compileWorkflow(workflows.definitionOf(run.workflowVersion)).outputs,
+            deadlineAt: iso(run.deadlineAt),
+          }
+        : null,
     };
   }
 }
+
+const modeOf = (m: string): JobSummaryView['mode'] =>
+  m === 'AGENT' ? 'agent' : m === 'TEMPLATE' ? 'template' : 'auto';
 
 export function attachmentView(a: {
   id: string;

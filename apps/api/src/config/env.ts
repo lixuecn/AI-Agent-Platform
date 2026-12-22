@@ -41,6 +41,13 @@ export const envSchema = z.object({
   CREDENTIALS_MASTER_KEY: z.string().min(1).optional(),
   // 08：非生产环境的归属验证桩（JSON 文件：{"dns": {记录名: [值]}, "http": {地址: 内容}}），供 E2E 与本地联调使用
   VERIFICATION_STUB_FILE: z.string().min(1).optional(),
+  // 15 REQ-004.05：工作流整次 Run 总期限上限（毫秒），实际期限 = min(关键路径超时之和, 本值)
+  WORKFLOW_MAX_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(60_000)
+    .max(6 * 60 * 60_000)
+    .default(30 * 60_000),
 });
 
 /** 跨字段约束：生产环境禁止 log 邮件（会把重置链接写进日志），smtp 必须配置 SMTP_URL。 */

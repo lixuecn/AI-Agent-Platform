@@ -3,7 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pino from 'pino';
 import { AgentGateway, SafeHttpClient } from '@agent-studio/agent-gateway';
-import { attachmentUrlKey, LocalStorageDriver } from '@agent-studio/agent-runtime';
+import { artifactUrlKey, attachmentUrlKey, LocalStorageDriver } from '@agent-studio/agent-runtime';
 import {
   credentials,
   credits,
@@ -12,6 +12,8 @@ import {
   registry,
   runs,
 } from '@agent-studio/database';
+import type { WorkflowDefinition } from '@agent-studio/contracts';
+import { compileWorkflow, workflowDeadlineMs } from '@agent-studio/workflow-engine';
 import type { ExecDeps } from '../src/execution/deps';
 
 export const MASTER = randomBytes(32).toString('base64');
@@ -141,6 +143,7 @@ export function makeDeps(
     storage: new LocalStorageDriver(storageDir),
     logger: pino({ level: 'silent' }),
     attachmentKey: attachmentUrlKey(MASTER),
+    artifactKey: artifactUrlKey(MASTER),
     publicApiBaseUrl,
   };
 }
@@ -151,6 +154,10 @@ export interface AgentOpts {
   timeoutSeconds?: number;
   maxConcurrency?: number;
   credits?: number;
+  /** 声明的能力（默认 text.copywrite），输入格式都要求 prompt 字符串 */
+  capabilities?: string[];
+  /** 按能力覆盖输入格式 */
+  inputSchemas?: Record<string, Record<string, unknown>>;
 }
 
 /** 已发布的外部 Agent：Endpoint 指向桩服务，凭据加密保存并授权给 127.0.0.1。 */
@@ -214,17 +221,15 @@ export async function publishAgent(db: PrismaClient, base: string, o: AgentOpts 
         },
       },
       capabilities: {
-        create: [
-          {
-            capabilityId: 'text.copywrite',
-            inputSchema: {
-              type: 'object',
-              required: ['prompt'],
-              properties: { prompt: { type: 'string' } },
-            },
-            outputSchema: {},
-          },
-        ],
+        create: (o.capabilities ?? ['text.copywrite']).map((capabilityId) => ({
+          capabilityId,
+          inputSchema: (o.inputSchemas?.[capabilityId] ?? {
+            type: 'object',
+            required: ['prompt'],
+            properties: { prompt: { type: 'string' } },
+          }) as Prisma.InputJsonValue,
+          outputSchema: {},
+        })),
       },
     },
   });
@@ -385,4 +390,185 @@ export async function stateOf(
   ]);
   const lease = inv ? await db.serviceLease.findUnique({ where: { invocationId: inv.id } }) : null;
   return { run, job, node, hold, inv, lease };
+}
+
+/**
+ * 与 API 模板受理相同的数据（15）：工作流版本、报价（每个 Agent 节点一项）、任务、冻结、
+ * Run（冻结版本与总期限）、节点 PENDING + 冻结定义、按节点的外发确认，投递编排器启动。
+ * 所有节点使用同一个服务（测试按请求体区分节点）。
+ */
+export async function acceptTemplate(
+  db: PrismaClient,
+  a: { agentId: string; versionId: string; priceVersionId: string },
+  def: WorkflowDefinition,
+  o: {
+    input?: Record<string, unknown>;
+    budget?: number;
+    maxMs?: number;
+    nodeTimeoutSeconds?: number;
+    attachmentIds?: string[];
+  } = {},
+) {
+  const wf = compileWorkflow(def);
+  const input = o.input ?? { prompt: '咖啡' };
+  const budget = o.budget ?? 1000;
+  const attachments = o.attachmentIds ?? [];
+  const owner = await db.user.create({
+    data: { email: `u-${randomUUID()}@example.com`, passwordHash: 'x', nickname: 'u' },
+  });
+  await credits.openAccount(db, owner.id, 5000);
+  const workflow = await db.workflow.create({
+    data: { key: `t-${randomUUID()}`, name: def.name, builtin: true },
+  });
+  const version = await db.workflowVersion.create({
+    data: {
+      workflowId: workflow.id,
+      version: 1,
+      definition: def as unknown as Prisma.InputJsonValue,
+    },
+  });
+  const timeoutS = o.nodeTimeoutSeconds ?? 30;
+  const recipients = wf.agents.map((n) => ({
+    agentId: a.agentId,
+    agentName: '桩服务',
+    developerName: 'dev',
+    dataPolicy: 'task-input-only',
+    fields: ['prompt'],
+    attachments: n.data.attachments ? attachments.map((id) => ({ id, filename: 'f' })) : [],
+    nodeId: n.id,
+    nodeLabel: n.data.label ?? n.id,
+  }));
+  return db.$transaction(async (tx) => {
+    const quote = await tx.quote.create({
+      data: {
+        ownerId: owner.id,
+        title: '模板',
+        description: '模板任务',
+        mode: 'TEMPLATE',
+        workflowVersionId: version.id,
+        input: input as Prisma.InputJsonValue,
+        attachmentIds: attachments,
+        inputDigest: 'x',
+        budgetCredits: budget,
+        serviceCredits: 100 * wf.agents.length,
+        platformFee: 10,
+        total: 100 * wf.agents.length + 10,
+        feeRuleVersion: 1,
+        dataRecipients: recipients as Prisma.InputJsonValue,
+        expiresAt: new Date(Date.now() + 60_000),
+        status: 'USED',
+        items: {
+          create: wf.agents.map((n) => ({
+            subtaskKey: n.id,
+            capabilityId: n.data.capabilityId,
+            agentId: a.agentId,
+            agentVersionId: a.versionId,
+            priceVersionId: a.priceVersionId,
+            serviceCredits: 100,
+          })),
+        },
+      },
+      include: { items: true },
+    });
+    const job = await tx.job.create({
+      data: {
+        ownerId: owner.id,
+        title: '模板',
+        description: '模板任务',
+        mode: 'TEMPLATE',
+        input: input as Prisma.InputJsonValue,
+        attachmentIds: attachments,
+        budgetCredits: budget,
+        quoteId: quote.id,
+      },
+    });
+    const runId = randomUUID();
+    const { hold } = await credits.hold(
+      tx,
+      owner.id,
+      budget,
+      { jobId: job.id, quoteId: quote.id, runId },
+      `job-run:${runId}`,
+    );
+    const deadlineAt = new Date(
+      Date.now() + workflowDeadlineMs(wf, () => timeoutS * 1000, o.maxMs ?? 30 * 60_000),
+    );
+    await tx.run.create({
+      data: {
+        id: runId,
+        jobId: job.id,
+        runNo: 1,
+        quoteId: quote.id,
+        holdId: hold.id,
+        workflowVersionId: version.id,
+        deadlineAt,
+      },
+    });
+    await tx.job.update({ where: { id: job.id }, data: { currentRunId: runId } });
+    await runs.appendRunEvent(tx, runId, 'job.queued', { status: 'QUEUED' });
+    const nodes: Record<string, string> = {};
+    for (const n of wf.agents) {
+      const item = quote.items.find((i) => i.subtaskKey === n.id)!;
+      const subtask = await tx.subtask.create({
+        data: { jobId: job.id, key: n.id, capabilityId: n.data.capabilityId },
+      });
+      const assignment = await tx.taskAssignment.create({
+        data: {
+          subtaskId: subtask.id,
+          runId,
+          quoteItemId: item.id,
+          agentId: a.agentId,
+          agentVersionId: a.versionId,
+          status: 'ACCEPTED',
+          acceptedAt: new Date(),
+        },
+      });
+      const node = await tx.nodeRun.create({
+        data: {
+          runId,
+          nodeKey: n.id,
+          assignmentId: assignment.id,
+          status: 'PENDING',
+          definition: {
+            label: n.data.label ?? null,
+            capabilityId: n.data.capabilityId,
+            agentId: a.agentId,
+            agentVersionId: a.versionId,
+            agentVersion: 1,
+            priceVersionId: a.priceVersionId,
+            serviceCredits: 100,
+            inputMapping: n.data.inputMapping,
+            required: n.data.required !== false,
+            attachments: n.data.attachments === true,
+            timeoutSeconds: n.data.timeoutSeconds ?? timeoutS,
+            deps: n.deps,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      nodes[n.id] = node.id;
+      await runs.appendRunEvent(tx, runId, 'assignment.accepted', { nodeId: n.id });
+    }
+    await runs.enqueueAdvance(tx, runId, 'start');
+    await tx.dataConsent.create({
+      data: {
+        jobId: job.id,
+        runId,
+        quoteId: quote.id,
+        recipients: recipients as Prisma.InputJsonValue,
+      },
+    });
+    if (attachments.length)
+      await tx.attachment.updateMany({
+        where: { id: { in: attachments } },
+        data: { jobId: job.id },
+      });
+    return {
+      ownerId: owner.id,
+      jobId: job.id,
+      runId,
+      holdId: hold.id,
+      nodes,
+      versionId: version.id,
+    };
+  });
 }

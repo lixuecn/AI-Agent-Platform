@@ -61,11 +61,13 @@ export function QuoteConfirm({
         <List
           header={<Typography.Text strong>执行服务</Typography.Text>}
           dataSource={quote.assignments}
+          rowKey={(a) => a.subtaskKey}
           renderItem={(a) => (
             <List.Item>
               <Flex vertical gap={4} style={{ width: '100%' }}>
                 <Flex justify="space-between" wrap>
                   <Typography.Text strong>
+                    {a.label && <Tag color="blue">{a.label}</Tag>}
                     {a.agentName} <Tag>v{a.version}</Tag>
                     <Tag>{a.executionMode === 'async' ? '异步' : '同步'}</Tag>
                   </Typography.Text>
@@ -85,6 +87,11 @@ export function QuoteConfirm({
           </Typography.Text>
         )}
         <Descriptions size="small" column={1} bordered>
+          {quote.workflow && (
+            <Descriptions.Item label="工作流">
+              {quote.workflow.name}（v{quote.workflow.version}，执行期间不受模板修改影响）
+            </Descriptions.Item>
+          )}
           <Descriptions.Item label="服务费">{quote.serviceCredits} 积分</Descriptions.Item>
           <Descriptions.Item label="平台费">{quote.platformFeeCredits} 积分</Descriptions.Item>
           <Descriptions.Item label="报价合计">
@@ -104,12 +111,24 @@ export function QuoteConfirm({
           description={
             <Flex vertical gap={8}>
               {quote.dataRecipients.map((r) => (
-                <div key={r.agentId}>
+                <div key={r.nodeId ?? r.agentId}>
+                  {r.nodeLabel && <Tag color="blue">{r.nodeLabel}</Tag>}
                   以下数据将发送给 <Typography.Text strong>{r.developerName}</Typography.Text>{' '}
                   提供的服务「{r.agentName}」（{DATA_POLICY_LABELS[r.dataPolicy] ?? r.dataPolicy}
                   ）：
                   <div>输入字段：{r.fields.join('、') || '无'}</div>
                   <div>附件：{r.attachments.map((x) => x.filename).join('、') || '无'}</div>
+                  {r.upstream && r.upstream.length > 0 && (
+                    <div>
+                      上游节点输出：
+                      {r.upstream
+                        .map(
+                          (u) =>
+                            `${u.nodeLabel}（${u.kind === 'artifacts' ? '产物' : u.kind === 'json' ? '结构化字段' : '文本'}）`,
+                        )
+                        .join('、')}
+                    </div>
+                  )}
                 </div>
               ))}
             </Flex>

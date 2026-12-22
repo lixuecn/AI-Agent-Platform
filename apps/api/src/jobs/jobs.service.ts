@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { schemaIssues } from '@agent-studio/agent-gateway';
 import {
   ACTIVE_JOB_STATUSES,
@@ -17,7 +17,9 @@ import {
   type QuoteCandidateView,
   type QuoteRequestParsed,
   type QuoteView,
+  agentTimeoutSeconds,
   runChannel,
+  type WorkflowDefinition,
 } from '@agent-studio/contracts';
 import {
   credits,
@@ -26,13 +28,17 @@ import {
   registry,
   runs,
   type TransactionClient,
+  workflows,
 } from '@agent-studio/database';
+import { compileWorkflow, workflowDeadlineMs } from '@agent-studio/workflow-engine';
 import type { AuthUser } from '../auth/auth.types.js';
+import { ENV, type Env } from '../config/env.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
 import { RedisService } from '../infra/redis.service.js';
 import { MatchingService } from '../scheduler/matching/matching.service.js';
 import { inputDigestOf, sha256, stableStringify } from './digest.js';
+import { planTemplate, templateRecipients } from './template-quote.js';
 
 const EXECUTABLE_REASON_LABELS: Record<ExecutableReason, string> = {
   NOT_FOUND: '服务不存在',
@@ -78,6 +84,7 @@ export class JobsService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly matching: MatchingService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private get db() {
@@ -102,6 +109,8 @@ export class JobsService {
       throw invalid('deadline', '期限必须晚于当前时间');
     if (retryOfJobId) await this.assertRetryable(db, user.id, retryOfJobId);
     const attachments = await this.ownAttachments(user.id, req.attachmentIds);
+    if (req.mode === 'template')
+      return this.templateQuote(user, req, attachments, deadline, retryOfJobId, persist);
 
     // 选定服务
     let chosen: Chosen;
@@ -268,6 +277,110 @@ export class JobsService {
   }
 
   /**
+   * 模板任务报价（15 REQ-003）：每个服务节点一个报价项（固定服务直接报价，否则匹配取第一名），
+   * 总报价 = 服务费之和 + 按总服务费计算的平台费；数据接收方按节点列出（含各节点会收到的上游输出）。
+   */
+  private async templateQuote(
+    user: AuthUser,
+    req: QuoteRequestParsed,
+    attachments: { id: string; filename: string }[],
+    deadline: Date | null,
+    retryOfJobId: string | undefined,
+    persist?: (save: (tx: TransactionClient) => Promise<QuoteView>) => Promise<QuoteView>,
+  ): Promise<QuoteView> {
+    const db = this.db;
+    const plan = await planTemplate(db, this.matching, {
+      workflowId: req.workflowId!,
+      workflowVersion: req.workflowVersion,
+      input: req.input,
+      budgetCredits: req.budgetCredits,
+      viewerId: user.id,
+    });
+    const q = await pricing.quote(
+      db,
+      plan.choices.map((c) => ({ agentVersionId: c.agentVersionId })),
+    );
+    if (q.total > req.budgetCredits)
+      throw new AppException(ErrorCode.BUDGET_TOO_LOW, '报价超出预算', [
+        {
+          path: 'budgetCredits',
+          message: `报价合计 ${q.total} 积分，超出预算 ${q.total - req.budgetCredits} 积分`,
+        },
+      ]);
+    const account = await db.creditAccount.findUnique({ where: { userId: user.id } });
+    const available = account?.available ?? 0;
+    if (q.total > available)
+      throw new AppException(ErrorCode.BUDGET_TOO_LOW, '可用积分不足以支付报价', [
+        { path: 'availableCredits', message: `还差 ${q.total - available} 积分` },
+      ]);
+    const { recipients, assignments } = await templateRecipients(db, plan, attachments);
+    const attachmentIds = attachments.map((a) => a.id);
+    const save = async (tx: TransactionClient): Promise<QuoteView> => {
+      const created = await tx.quote.create({
+        data: {
+          ownerId: user.id,
+          jobId: retryOfJobId ?? null,
+          title: req.title,
+          description: req.description,
+          mode: 'TEMPLATE',
+          workflowVersionId: plan.version.id,
+          input: req.input as Prisma.InputJsonValue,
+          attachmentIds,
+          inputDigest: inputDigestOf({
+            title: req.title,
+            description: req.description,
+            input: req.input,
+            attachmentIds,
+            deadline,
+          }),
+          budgetCredits: req.budgetCredits,
+          serviceCredits: q.subtotal,
+          platformFee: q.platformFee,
+          total: q.total,
+          feeRuleVersion: q.feeRuleVersion,
+          dataRecipients: recipients as unknown as Prisma.InputJsonValue,
+          alternatives: [],
+          deadline,
+          expiresAt: new Date(Date.now() + JOB_LIMITS.quoteTtlMs),
+          items: {
+            create: plan.choices.map((c, i) => ({
+              subtaskKey: c.node.id,
+              capabilityId: c.node.data.capabilityId,
+              agentId: c.agentId,
+              agentVersionId: c.agentVersionId,
+              priceVersionId: q.lines[i]!.priceVersionId,
+              serviceCredits: q.lines[i]!.amount,
+              score: c.score,
+              reasons: c.reasons,
+            })),
+          },
+        },
+      });
+      return {
+        quoteId: created.id,
+        expiresAt: created.expiresAt.toISOString(),
+        assignments: assignments.map((a, i) => ({ ...a, serviceCredits: q.lines[i]!.amount })),
+        alternatives: [],
+        serviceCredits: q.subtotal,
+        platformFeeCredits: q.platformFee,
+        quotedTotalCredits: q.total,
+        feeRuleVersion: q.feeRuleVersion,
+        budgetCredits: req.budgetCredits,
+        availableCredits: available,
+        dataRecipients: recipients,
+        requiresConfirmation: true,
+        workflow: {
+          workflowId: plan.version.workflowId,
+          versionId: plan.version.id,
+          version: plan.version.version,
+          name: plan.version.name,
+        },
+      };
+    };
+    return persist ? persist(save) : save(this.db as unknown as TransactionClient);
+  }
+
+  /**
    * 重新执行（REQ-013，带幂等键）：同键重复请求返回首次的报价，不重复创建。
    * 报价计算（匹配、外部只读查询）在事务外完成；认领幂等键、创建报价、写入响应在同一短事务内提交（CR 第 3 轮 N-04）：
    * 进程在任一步崩溃都整体回滚，不留“处理中”记录卡住同键；并发同键在唯一索引上等待前者提交后返回其报价。
@@ -331,6 +444,32 @@ export class JobsService {
     persist: (save: (tx: TransactionClient) => Promise<QuoteView>) => Promise<QuoteView>,
   ): Promise<QuoteView> {
     const job = await this.assertRetryable(this.db, user.id, jobId);
+    if (job.mode === 'TEMPLATE') {
+      // 模板任务按原工作流版本重新报价（重新选服），输入与附件沿用原任务
+      const last = await this.db.run.findFirst({
+        where: { jobId, workflowVersionId: { not: null } },
+        orderBy: { runNo: 'desc' },
+        include: { workflowVersion: true },
+      });
+      if (!last?.workflowVersion) throw notFound();
+      const deadline = job.deadline && job.deadline.getTime() > Date.now() ? job.deadline : null;
+      return this.quote(
+        user,
+        {
+          title: job.title,
+          description: job.description,
+          mode: 'template',
+          workflowId: last.workflowVersion.workflowId,
+          workflowVersion: last.workflowVersion.version,
+          input: job.input as Record<string, unknown>,
+          attachmentIds: job.attachmentIds,
+          budgetCredits: budget ?? job.budgetCredits,
+          deadline: deadline?.toISOString(),
+        },
+        jobId,
+        persist,
+      );
+    }
     const item = await this.db.quoteItem.findFirst({
       where: { quote: { runs: { some: { jobId } } } },
       orderBy: { createdAt: 'desc' },
@@ -534,7 +673,45 @@ export class JobsService {
       { jobId, quoteId: quote.id, runId },
       `job-run:${runId}`,
     );
-    await tx.run.create({ data: { id: runId, jobId, runNo, quoteId: quote.id, holdId: hold.id } });
+    // 15：模板任务冻结工作流版本与每个节点的执行定义（服务版本、价格、映射、超时；AT-21）
+    const template = quote.workflowVersionId
+      ? await tx.workflowVersion.findUniqueOrThrow({ where: { id: quote.workflowVersionId } })
+      : null;
+    const def: WorkflowDefinition | null = template ? workflows.definitionOf(template) : null;
+    const compiled = def ? compileWorkflow(def) : null;
+    const timeoutMs = (agentVersion: { limits: unknown; snapshot: unknown }, own?: number) =>
+      Math.min(
+        agentTimeoutSeconds(agentVersion.limits, agentVersion.snapshot) * 1000,
+        own ? own * 1000 : Infinity,
+        JOB_LIMITS.maxDeadlineMs,
+      );
+    const deadlineAt = compiled
+      ? new Date(
+          Date.now() +
+            workflowDeadlineMs(
+              compiled,
+              (id) => {
+                const item = quote.items.find((i) => i.subtaskKey === id)!;
+                const node = compiled.agents.find((a) => a.id === id)!;
+                return timeoutMs(item.agentVersion, node.data.timeoutSeconds);
+              },
+              this.env.WORKFLOW_MAX_TIMEOUT_MS,
+            ),
+        )
+      : null;
+    if (compiled && compiled.agents.some((a) => !quote.items.some((i) => i.subtaskKey === a.id)))
+      throw stale('报价与工作流节点不一致，请重新报价');
+    await tx.run.create({
+      data: {
+        id: runId,
+        jobId,
+        runNo,
+        quoteId: quote.id,
+        holdId: hold.id,
+        workflowVersionId: template?.id ?? null,
+        deadlineAt,
+      },
+    });
     await tx.job.update({ where: { id: jobId }, data: { currentRunId: runId } });
     await runs.appendRunEvent(tx, runId, 'job.queued', { status: 'QUEUED' });
 
@@ -558,6 +735,36 @@ export class JobsService {
           acceptedAt: now,
         },
       });
+      const wfNode = compiled?.agents.find((a) => a.id === item.subtaskKey);
+      if (wfNode) {
+        // 模板节点先 PENDING，由编排器按依赖推进到 READY
+        await tx.nodeRun.create({
+          data: {
+            runId,
+            nodeKey: item.subtaskKey,
+            assignmentId: assignment.id,
+            status: 'PENDING',
+            definition: {
+              label: wfNode.data.label ?? null,
+              capabilityId: item.capabilityId,
+              agentId: item.agentId,
+              agentVersionId: item.agentVersionId,
+              agentVersion: item.agentVersion.version,
+              priceVersionId: item.priceVersionId,
+              serviceCredits: item.serviceCredits,
+              inputMapping: wfNode.data.inputMapping,
+              required: wfNode.data.required !== false,
+              attachments: wfNode.data.attachments === true,
+              timeoutSeconds: Math.ceil(
+                timeoutMs(item.agentVersion, wfNode.data.timeoutSeconds) / 1000,
+              ),
+              deps: wfNode.deps,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        await runs.appendRunEvent(tx, runId, 'assignment.accepted', { nodeId: item.subtaskKey });
+        continue;
+      }
       const node = await tx.nodeRun.create({
         data: {
           runId,
@@ -576,6 +783,8 @@ export class JobsService {
         `dispatch:${node.id}`,
       );
     }
+    // 模板任务交给编排器启动（计算首批 READY）
+    if (compiled) await runs.enqueueAdvance(tx, runId, 'start');
     await tx.dataConsent.create({
       data: {
         jobId,

@@ -14,6 +14,7 @@ export const TOPIC_QUEUE: Record<OutboxTopic, string> = {
   'agent-status': QueueName.AGENT_STATUS,
   'artifact-ingest': QueueName.ARTIFACT_INGEST,
   settlement: QueueName.SETTLEMENT,
+  'workflow-control': QueueName.WORKFLOW_CONTROL,
 };
 
 /**

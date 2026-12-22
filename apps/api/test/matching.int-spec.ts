@@ -173,7 +173,9 @@ describe('12 REQ-003 规则匹配', () => {
   it('无候选时返回空列表与过滤统计，不虚构候选；参数不合法拒绝', async () => {
     await publish({ priceCredits: 500 });
     const r = await matching.match(req({ budgetCredits: 10 }));
-    expect(r.byCapability).toEqual([{ capabilityId: 'text.copywrite', candidates: [] }]);
+    expect(r.byCapability).toEqual([
+      { capabilityId: 'text.copywrite', candidates: [], total: 0, serviceRange: null },
+    ]);
     expect(r.filtered).toEqual({ OVER_BUDGET: 1 });
     expect(
       (await matching.match(req({ requiredCapabilities: ['image.generate'] }))).filtered,

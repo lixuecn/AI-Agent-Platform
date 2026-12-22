@@ -9,6 +9,7 @@ import {
   MARKET_ROUTES,
   type NavItem,
   PLACEHOLDER_ROUTES,
+  WORKFLOW_ROUTES,
 } from './navigation';
 import { AgentList } from './pages/developer/agents/AgentList';
 import { AgentMonitor } from './pages/developer/agents/AgentMonitor';
@@ -33,6 +34,7 @@ import { AgentDetail } from './pages/market/AgentDetail';
 import { Market } from './pages/market/Market';
 import { NotFound } from './pages/NotFound';
 import { Profile } from './pages/Profile';
+import { Workflows } from './pages/workflows/Workflows';
 
 function guard(item: Pick<NavItem, 'auth' | 'roles'>, element: ReactNode): ReactNode {
   if (item.roles) return <RequireRole roles={item.roles}>{element}</RequireRole>;
@@ -59,6 +61,7 @@ export const routes: RouteObject[] = [
       { path: JOB_ROUTES.create, element: guard({ auth: true }, <NewJob />) },
       { path: JOB_ROUTES.detail, element: guard({ auth: true }, <JobDetail />) },
       { path: JOB_ROUTES.run, element: guard({ auth: true }, <RunDetail />) },
+      { path: WORKFLOW_ROUTES.list, element: guard({ auth: true }, <Workflows />) },
       ...[
         { path: DEVELOPER_AGENT_ROUTES.list, page: <AgentList /> },
         { path: DEVELOPER_AGENT_ROUTES.register, page: <RegisterAgent /> },

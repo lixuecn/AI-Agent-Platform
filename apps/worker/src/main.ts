@@ -2,7 +2,7 @@ import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import pino from 'pino';
 import { AgentGateway, SafeHttpClient } from '@agent-studio/agent-gateway';
-import { attachmentUrlKey, createStorageDriver } from '@agent-studio/agent-runtime';
+import { artifactUrlKey, attachmentUrlKey, createStorageDriver } from '@agent-studio/agent-runtime';
 import { type AgentHealthJobData, QueueName, type SmokeJobData } from '@agent-studio/contracts';
 import { createPrismaClient, credentials } from '@agent-studio/database';
 import { probeRedis } from './bootstrap/probe.js';
@@ -149,12 +149,16 @@ async function main(): Promise<void> {
       attachmentKey: config.CREDENTIALS_MASTER_KEY
         ? attachmentUrlKey(config.CREDENTIALS_MASTER_KEY)
         : null,
+      artifactKey: config.CREDENTIALS_MASTER_KEY
+        ? artifactUrlKey(config.CREDENTIALS_MASTER_KEY)
+        : null,
       publicApiBaseUrl: config.PUBLIC_API_BASE_URL,
     },
     {
       dispatchConcurrency: config.AGENT_DISPATCH_CONCURRENCY,
       statusConcurrency: config.AGENT_STATUS_CONCURRENCY,
       artifactConcurrency: config.ARTIFACT_INGEST_CONCURRENCY,
+      workflowConcurrency: config.WORKFLOW_CONTROL_CONCURRENCY,
       workerConnection: redis,
       producerConnection: producer,
     },

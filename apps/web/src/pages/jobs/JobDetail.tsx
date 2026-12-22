@@ -104,7 +104,7 @@ export function JobDetail() {
       <Card className="glass">
         <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
           <Descriptions.Item label="执行方式">
-            {j.mode === 'agent' ? '指定服务' : '自动匹配'}
+            {j.mode === 'agent' ? '指定服务' : j.mode === 'template' ? '工作流模板' : '自动匹配'}
           </Descriptions.Item>
           <Descriptions.Item label="服务">{j.agentNames.join('、') || '—'}</Descriptions.Item>
           <Descriptions.Item label="预算">{j.budgetCredits} 积分</Descriptions.Item>

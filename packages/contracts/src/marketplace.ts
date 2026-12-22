@@ -188,7 +188,14 @@ export interface MatchCandidate {
 }
 
 export interface MatchResult {
-  byCapability: { capabilityId: string; candidates: MatchCandidate[] }[];
+  byCapability: {
+    capabilityId: string;
+    candidates: MatchCandidate[];
+    /** 通过全部硬过滤的服务总数（候选只返回前 N 名；15） */
+    total: number;
+    /** 通过硬过滤的服务费区间（不含平台费）；无候选为 null */
+    serviceRange: { min: number; max: number } | null;
+  }[];
   /** 被过滤的服务数量（按首个不满足的条件统计，每个服务计一次） */
   filtered: Partial<Record<MatchFilterReason, number>>;
   feeRuleVersion: number;

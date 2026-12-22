@@ -20,6 +20,7 @@
     "@agent-studio/database": "workspace:*",
     "@agent-studio/service-governance": "workspace:*",
     "@agent-studio/tools": "workspace:*",
+    "@agent-studio/workflow-engine": "workspace:*",
     "@nestjs/common": "^12.7.3",
     "@nestjs/core": "^12.7.3",
     "@nestjs/platform-express": "^12.7.3",

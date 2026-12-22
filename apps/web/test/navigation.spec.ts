@@ -7,6 +7,7 @@ import {
   MARKET_ROUTES,
   NAV_ITEMS,
   PLACEHOLDER_ROUTES,
+  WORKFLOW_ROUTES,
 } from '../src/navigation';
 
 const labels = (roles?: Role[]) =>
@@ -60,5 +61,10 @@ describe('06 REQ-006 主导航', () => {
 
   it('14：/runs/:id 是真实页面，不是占位路由', () => {
     expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/runs'))).toBe(false);
+  });
+
+  it('15：/workflows 是真实页面，不是占位路由', () => {
+    expect(PLACEHOLDER_ROUTES.some((r) => r.path.startsWith('/workflows'))).toBe(false);
+    expect(WORKFLOW_ROUTES.list).toBe('/workflows');
   });
 });
