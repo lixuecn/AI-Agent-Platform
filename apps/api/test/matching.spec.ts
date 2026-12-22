@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MATCH_WEIGHTS } from '@agent-studio/contracts';
+import { MATCH_WEIGHTS, normalizeRating } from '@agent-studio/contracts';
 import {
   compareRanked,
   reasonsOf,
@@ -48,6 +48,30 @@ describe('12 REQ-003.03 评分', () => {
     expect(scoreOf({ ...base, occupancy: 9 }).score.load).toBe(0);
     expect(scoreOf({ ...base, totalCredits: 0, budgetCredits: 0 }).score.price).toBe(1);
     expect(scoreOf({ ...base, matched: 1, required: 2 }).score.skill).toBe(0.5);
+  });
+
+  it('16：评分门槛 3、成功率门槛 5 各自独立（边界 2/3 与 4/5）；评分按 (avg − 1) / 4 归一化', () => {
+    const q = (sr: number, rt: number) =>
+      scoreOf({
+        ...base,
+        successRate: { value: 1, samples: sr },
+        rating: { value: 1, samples: rt },
+      });
+    expect(q(5, 2).score.quality).toBe(0.75); // 评分 2 条不可信 → 中性
+    expect(q(5, 3).score.quality).toBe(1); // 评分 3 条可信
+    expect(q(4, 3).score.quality).toBe(0.75); // 成功率 4 次不可信
+    expect(q(5, 3).insufficientSamples).toBe(false);
+    const few = {
+      ...base,
+      successRate: { value: 1, samples: 5 },
+      rating: { value: 1, samples: 2 },
+    };
+    expect(reasonsOf(few, { insufficientSamples: true, queued: false })).toContain(
+      '评分样本不足，评分按中性分计算',
+    );
+    expect(normalizeRating(1)).toBe(0);
+    expect(normalizeRating(3)).toBe(0.5);
+    expect(normalizeRating(5)).toBe(1);
   });
 
   it('相同输入结果相同', () => {

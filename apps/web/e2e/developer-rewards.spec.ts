@@ -33,10 +33,53 @@ async function grantAndReverse(agentId: string) {
         dataPolicy: 'task-input-only',
       },
     });
+    // 16 TASK-001.02：奖励流水的任务、报价项有外键，先建真实的报价、报价项与任务
+    const agent = await prisma.agent.findUniqueOrThrow({ where: { id: agentId } });
+    const quote = await prisma.quote.create({
+      data: {
+        ownerId: agent.developerId,
+        title: 't',
+        description: 'd',
+        mode: 'AGENT',
+        input: {},
+        attachmentIds: [],
+        inputDigest: 'x',
+        budgetCredits: 240,
+        serviceCredits: 240,
+        platformFee: 0,
+        total: 240,
+        feeRuleVersion: 1,
+        dataRecipients: [],
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
     const [q1, q2] = [randomUUID(), randomUUID()];
+    await prisma.quoteItem.createMany({
+      data: [q1, q2].map((id, i) => ({
+        id,
+        quoteId: quote.id,
+        subtaskKey: `s${i}`,
+        capabilityId: 'text.copywrite',
+        agentId,
+        agentVersionId: version.id,
+        priceVersionId: version.priceVersionId!,
+        serviceCredits: 120,
+      })),
+    });
+    const job = await prisma.job.create({
+      data: {
+        ownerId: agent.developerId,
+        title: 't',
+        description: 'd',
+        mode: 'AGENT',
+        input: {},
+        budgetCredits: 240,
+        quoteId: quote.id,
+      },
+    });
     await rewards.grantRewards(prisma, [
-      { quoteItemId: q1, agentVersionId: version.id, serviceCredits: 120, jobId: randomUUID() },
-      { quoteItemId: q2, agentVersionId: version.id, serviceCredits: 120, jobId: randomUUID() },
+      { quoteItemId: q1, agentVersionId: version.id, serviceCredits: 120, jobId: job.id },
+      { quoteItemId: q2, agentVersionId: version.id, serviceCredits: 120, jobId: job.id },
     ]);
     await rewards.reverseReward(prisma, {
       quoteItemId: q2,

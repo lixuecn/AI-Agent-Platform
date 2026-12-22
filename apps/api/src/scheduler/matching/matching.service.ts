@@ -11,6 +11,7 @@ import {
   type MatchFilterReason,
   type MatchRequest,
   matchRequestSchema,
+  normalizeRating,
   type MatchResult,
   platformFeeOf,
 } from '@agent-studio/contracts';
@@ -44,6 +45,13 @@ interface PoolRow {
  * 每个服务只按首个不满足的条件计入过滤统计一次。
  * 达到扫描上限或输入校验时间预算时停止并返回 complete: false。
  */
+/** 评分输入：平均星级归一化到 0–1，样本门槛由 scoreOf 按 16 的规则判定 */
+function ratingOf(r: { avgRating: number | null; sampleCount: number } | undefined) {
+  return r && r.avgRating !== null
+    ? { value: normalizeRating(r.avgRating), samples: r.sampleCount }
+    : { value: null, samples: 0 };
+}
+
 @Injectable()
 export class MatchingService {
   constructor(private readonly prisma: PrismaService) {}
@@ -91,12 +99,18 @@ export class MatchingService {
         LIMIT ${MATCH_SCAN_BATCH}`;
       if (rows.length === 0) break;
       const ids = rows.map((r) => r.id);
-      const [judged, occupancy, successRates] = await Promise.all([
+      const [judged, occupancy, successRates, ratingRows] = await Promise.all([
         registry.resolveExecutableVersions(db, ids, { viewerId }),
         leaseOccupancies(db, ids),
         // 只读回算的成功率，不计算用不到的 P50（CR G2-06）
         agentSuccessRates(db, ids),
+        // 16：评分统计（Worker 每 10 分钟刷新）
+        db.agentRatingStat.findMany({
+          where: { agentId: { in: ids } },
+          select: { agentId: true, avgRating: true, sampleCount: true },
+        }),
       ]);
+      const ratings = new Map(ratingRows.map((r) => [r.agentId, r]));
 
       for (const id of ids) {
         // 校验时间预算已用完：之前的服务都有结论，其余不再检查（CR2）
@@ -165,12 +179,12 @@ export class MatchingService {
           // 技能匹配按兼容的能力计算
           matched: compatible.length,
           required: required.length,
-          // 10 DES-003：近 30 天成功率（样本不足时 scoreOf 用中性先验）；评分待 16 接入
+          // 10 DES-003：近 30 天成功率；16：近 90 天平均星级归一化（样本不足时 scoreOf 用中性先验）
           successRate: {
             value: successRates.get(id)?.value ?? null,
             samples: successRates.get(id)?.sampleCount ?? 0,
           },
-          rating: { value: null, samples: 0 },
+          rating: ratingOf(ratings.get(id)),
           totalCredits: total,
           budgetCredits: req.budgetCredits,
           occupancy: occ.current,

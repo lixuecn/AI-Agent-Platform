@@ -803,9 +803,14 @@ describe('15 REQ-004.03 失败语义', () => {
     expect(await advanceWorkflow(brokenStorage(), ids.runId)).toBe('failed');
     expect(storageReads.count).toBe(0);
     expect((await nodesOf(ids.runId)).j!.status).toBe('SKIPPED');
+    // 16 REQ-002：q 已交付 → 部分交付进入待验收，冻结保持到验收结算
     expect((await db.creditHold.findUniqueOrThrow({ where: { id: ids.holdId } })).status).toBe(
-      'RELEASED',
+      'HELD',
     );
+    expect(await db.job.findFirstOrThrow({ where: { currentRunId: ids.runId } })).toMatchObject({
+      status: 'REVIEWING',
+      partialDelivery: true,
+    });
   });
 
   it('R3-B01：对象存储持续不可读时，总期限已到的 Run 仍以 WORKFLOW_TIMEOUT 收尾', async () => {

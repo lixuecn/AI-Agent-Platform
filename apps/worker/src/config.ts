@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { REVIEW_LIMITS } from '@agent-studio/contracts';
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -21,6 +22,16 @@ const schema = z.object({
   ARTIFACT_INGEST_CONCURRENCY: z.coerce.number().int().min(0).default(2),
   /** 15 工作流推进并发 */
   WORKFLOW_CONTROL_CONCURRENCY: z.coerce.number().int().min(0).default(2),
+  /** 16 验收后对账并发；0 表示不消费该队列 */
+  SETTLEMENT_CONCURRENCY: z.coerce.number().int().min(0).default(1),
+  /** 16 待验收提醒（小时）与超期转人工（天）；0 表示不运行该定时任务 */
+  REVIEW_REMIND_HOURS: z.coerce.number().int().min(0).default(REVIEW_LIMITS.remindHours),
+  REVIEW_ESCALATE_DAYS: z.coerce.number().int().min(1).default(REVIEW_LIMITS.escalateDays),
+  /** 16 评分统计开关（测试环境可关闭） */
+  RATING_ROLLUP_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
   /** 08 凭据主密钥（与 API 相同）：调用时解密服务凭据；同时派生附件签名密钥 */
   CREDENTIALS_MASTER_KEY: z.string().min(1).optional(),
   /** 外部 Agent 可访问的平台 API 地址（附件短期读取地址的前缀） */

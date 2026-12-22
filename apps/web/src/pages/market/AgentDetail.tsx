@@ -30,6 +30,7 @@ import {
   successText,
 } from '../../features/marketplace/AgentCard';
 import { useMarketAgent } from '../../features/marketplace/api';
+import { AgentReviews } from '../../features/reviews/AgentReviews';
 import { usePageTitle } from '../../lib/use-page-title';
 
 function lengthText(f: InputFieldSummary) {
@@ -204,7 +205,7 @@ export function AgentDetail() {
               )}
             </Card>
             <Card title="用户评价" className="glass">
-              <Typography.Text type="secondary">暂无评价</Typography.Text>
+              <AgentReviews agentId={a.id} first={a.reviews} />
             </Card>
           </Flex>
         </Col>

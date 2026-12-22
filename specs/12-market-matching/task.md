@@ -13,6 +13,7 @@
     - 修改 `packages/database/src/repositories/registry.ts`（`judgeExecutable` 单处规则、批量 `resolveExecutableVersions`）、`apps/api/src/registry/registry.controller.ts`（能力字典公开）、`apps/api/src/app.module.ts`、`apps/api/test/registry-helpers.ts`（`publishViaApi`）。
   - 结果：市场接口 13 项、可执行判定 5 项通过。
   - 待 13/16：评分的数值与 `recommended` / `rating` 排序；热门的“近 30 天验收通过次数”口径；详情的评价分页。成功率与 P50 已由 10 阶段 2 接入（2026-12-21，`apps/api/test/developer-invocations.int-spec.ts` 第 4 项）。
+  - 已由 16 接入（2026-12-22）：评分（近 90 天、样本 ≥ 3 才可信）、`recommended`（质量 = 成功率与评分 `qualityScore`，再按样本）与 `rating` 排序、热门按近 30 天验收通过次数、详情评价分页；排序游标带统计版本。证据：`apps/api/test/marketplace.int-spec.ts`、`ratings.int-spec.ts`、`acceptance-cr.int-spec.ts` I-06 / R2-I01、`matching.spec.ts`。
 - [x] TASK-002 规则匹配服务
   - 关联：REQ-003；DES-002
   - 前置依赖：TASK-001；[10 TASK-002](../10-service-governance/task.md)（并发计数）；质量分量在 [10 TASK-003](../10-service-governance/task.md) 完成前按样本不足处理

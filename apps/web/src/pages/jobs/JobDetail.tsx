@@ -14,6 +14,8 @@ import { jobStatusTag, RUN_STATUS_COLORS, RUN_STATUS_LABELS } from '../../featur
 import { LiveRunPanel } from '../../features/runs/LiveRunPanel';
 import { useLiveRun } from '../../features/runs/useLiveRun';
 import { QuoteConfirm } from '../../features/jobs/QuoteConfirm';
+import { AcceptancePanel } from '../../features/reviews/AcceptancePanel';
+import { RatingPanel } from '../../features/reviews/RatingPanel';
 import { ApiError } from '../../lib/api-client';
 import { usePageTitle } from '../../lib/use-page-title';
 
@@ -125,6 +127,15 @@ export function JobDetail() {
           </Descriptions.Item>
         </Descriptions>
       </Card>
+      {/* 16：待验收、已拒绝或人工处理中显示验收面板；完成后显示评价 */}
+      {['REVIEWING', 'COMPLETED', 'FAILED'].includes(j.status) && (
+        <AcceptancePanel
+          jobId={j.id}
+          reviewing={j.status === 'REVIEWING'}
+          currentRunId={j.currentRunId}
+        />
+      )}
+      {j.status === 'COMPLETED' && <RatingPanel jobId={j.id} />}
       {j.runs.length > 1 && (
         <Card className="glass" title="执行历史" size="small">
           <Table

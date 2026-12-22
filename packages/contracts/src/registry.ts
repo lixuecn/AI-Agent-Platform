@@ -763,6 +763,17 @@ export const EXECUTABLE_REASONS = [
   'CREDENTIAL_REVOKED',
 ] as const;
 export type ExecutableReason = (typeof EXECUTABLE_REASONS)[number];
+/** 不可执行原因的用户文案（13 报价与受理、16 重做共用） */
+export const EXECUTABLE_REASON_LABELS: Record<ExecutableReason, string> = {
+  NOT_FOUND: '服务不存在',
+  NOT_PUBLISHED: '服务未发布',
+  PAUSED: '服务已暂停',
+  DISABLED: '服务已被禁用',
+  PRIVATE: '服务未公开',
+  OFFLINE: '服务当前离线',
+  DEVELOPER_INACTIVE: '服务方身份已失效',
+  CREDENTIAL_REVOKED: '服务凭据不可用',
+};
 
 export interface CapabilityView {
   id: string;

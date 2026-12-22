@@ -3,6 +3,9 @@ import {
   ErrorCode,
   type MarketAgentCard,
   type MarketAgentDetail,
+  type AgentReviewsQuery,
+  agentReviewsQuerySchema,
+  type AgentReviewsView,
   type MarketListQuery,
   marketListQuerySchema,
   type MarketListView,
@@ -30,6 +33,15 @@ export class MarketplaceController {
     @CurrentUser() user: AuthUser | undefined,
   ): Promise<MarketAgentDetail> {
     return this.market.detail(id, user?.id ?? null);
+  }
+
+  @Get('agents/:id/reviews')
+  reviews(
+    @Param('id', new ParseUUIDPipe({ exceptionFactory: () => notFound() })) id: string,
+    @CurrentUser() user: AuthUser | undefined,
+    @ZodQuery(agentReviewsQuerySchema) q: AgentReviewsQuery,
+  ): Promise<AgentReviewsView> {
+    return this.market.reviews(id, user?.id ?? null, q);
   }
 
   @Get('market/featured')

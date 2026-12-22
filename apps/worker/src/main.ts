@@ -17,6 +17,9 @@ import { startExecution } from './queues/execution.js';
 import { startMetricsRollup } from './queues/agent-metrics.js';
 import { startEventsRetention } from './queues/events-retention.js';
 import { createSmokeProcessor } from './queues/system-smoke.js';
+import { startRatingRollup } from './queues/rating-rollup.js';
+import { startReviewReminder } from './queues/review-reminder.js';
+import { startSettlement } from './queues/settlement.js';
 import { installShutdown } from './shutdown.js';
 
 async function main(): Promise<void> {
@@ -163,6 +166,18 @@ async function main(): Promise<void> {
       producerConnection: producer,
     },
   );
+
+  // 16：验收后对账、待验收提醒与超期转人工、评分统计
+  closers.push(...startSettlement(prisma, redis, logger, config.SETTLEMENT_CONCURRENCY));
+  if (config.REVIEW_REMIND_HOURS > 0)
+    closers.push(
+      ...(await startReviewReminder(prisma, redis, producer, logger, {
+        remindHours: config.REVIEW_REMIND_HOURS,
+        escalateDays: config.REVIEW_ESCALATE_DAYS,
+      })),
+    );
+  if (config.RATING_ROLLUP_ENABLED)
+    closers.push(...(await startRatingRollup(prisma, redis, logger)));
 
   installShutdown(
     [

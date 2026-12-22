@@ -78,6 +78,11 @@ export const EVENT_LABELS: Record<RunEventType, string> = {
   'invocation.late_result': '收到迟到的结果（仅记录）',
   'node.artifacts_processing': '服务方已返回结果，产物处理中',
   'artifact.created': '产物已入库',
+  'job.reviewing': '部分交付，等待验收',
+  'job.completed': '验收通过，已结算',
+  'job.rejected': '成果被拒绝',
+  'job.closed': '人工处理：全额退还',
+  'job.redo': '已重做，新的执行已开始',
 };
 
 export const HOLD_STATUS_LABELS: Record<string, string> = {

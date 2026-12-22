@@ -78,7 +78,8 @@ type Table<S extends string> = Record<S, readonly S[]>;
 export const JOB_TRANSITIONS: Table<JobStatus> = {
   QUEUED: ['RUNNING', 'FAILED', 'CANCELLED'],
   RUNNING: ['REVIEWING', 'FAILED', 'CANCELLED'],
-  REVIEWING: ['COMPLETED', 'DISPUTED', 'RUNNING', 'FAILED'],
+  // 16：重做回到排队（新 Run）；人工全额退还关闭为 FAILED
+  REVIEWING: ['COMPLETED', 'DISPUTED', 'RUNNING', 'FAILED', 'QUEUED'],
   DISPUTED: ['COMPLETED', 'FAILED'],
   FAILED: ['QUEUED'],
   CANCELLED: ['QUEUED'],
@@ -413,6 +414,12 @@ export const RUN_EVENT_TYPES = [
   'artifact.created',
   // 15：工作流节点跳过（上游必需节点失败或 Run 已停止）
   'node.skipped',
+  // 16：进入待验收（部分交付）、验收通过、拒绝、人工关闭（全额退还）、重做开始（记在旧 Run 上）
+  'job.reviewing',
+  'job.completed',
+  'job.rejected',
+  'job.closed',
+  'job.redo',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -430,6 +437,9 @@ export const runEventPayloadSchema = z
     /** 14：产物（只引用已入库的授权产物 ID） */
     artifactId: z.string().uuid().optional(),
     count: z.number().int().optional(),
+    /** 16：结算时释放的积分、重做创建的新 Run */
+    releasedCredits: z.number().int().optional(),
+    runId: z.string().uuid().optional(),
   })
   .strict();
 export type RunEventPayload = z.infer<typeof runEventPayloadSchema>;

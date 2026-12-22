@@ -5,6 +5,7 @@ import { HealthBadge } from '../components/HealthBadge';
 import { useSession } from '../features/auth/session';
 import { UserMenu } from '../features/auth/UserMenu';
 import { CreditsBadge } from '../features/credits/CreditsBadge';
+import { NotificationBell } from '../features/reviews/NotificationBell';
 import { isNavVisible, NAV_ITEMS } from '../navigation';
 
 const { Header, Content, Footer } = Layout;
@@ -59,6 +60,7 @@ export function AppLayout() {
             ))}
           </nav>
           <div className="header-right">
+            {user && <NotificationBell />}
             {user && <CreditsBadge />}
             <UserMenu />
           </div>

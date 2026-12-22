@@ -165,7 +165,28 @@ async function releaseHold(tx: Tx, run: LockedRun, reason: string) {
   await appendRunEvent(tx, run.id, 'credit.updated', { status: h.status, credits: h.amount });
 }
 
-/** Run 失败：节点失败、任务失败、冻结全部释放。调用方已持有 Run 行锁。 */
+/**
+ * 部分交付（16 REQ-002）：模板 Run 失败或取消、但有已交付（SUCCEEDED，产物已入库）的节点时，
+ * 任务进入待验收、冻结保留，由用户对已交付部分验收（按已交付项结算）或拒绝；没有已交付节点返回 false。
+ */
+async function enterPartialReview(tx: Tx, run: LockedRun): Promise<boolean> {
+  if (!run.workflowVersionId) return false;
+  const delivered = await tx.nodeRun.count({ where: { runId: run.id, status: 'SUCCEEDED' } });
+  if (delivered === 0) return false;
+  const ok = await transition(tx, 'job', run.jobId, 'REVIEWING', {
+    reviewingAt: now(),
+    reviewRemindedAt: null,
+    partialDelivery: true,
+  });
+  if (ok)
+    await appendRunEvent(tx, run.id, 'job.reviewing', { status: 'REVIEWING', count: delivered });
+  return ok;
+}
+
+/**
+ * Run 失败：节点失败、任务失败、冻结全部释放。调用方已持有 Run 行锁。
+ * 16：模板 Run 有已交付节点时任务改为待验收（部分交付），冻结保留到验收。
+ */
 export async function failRun(tx: Tx, run: LockedRun, f: Failure): Promise<boolean> {
   const ok = await transition(tx, 'run', run.id, 'FAILED', {
     finishedAt: now(),
@@ -178,8 +199,9 @@ export async function failRun(tx: Tx, run: LockedRun, f: Failure): Promise<boole
     where: { nodeRun: { runId: run.id }, status: { in: ['PREPARED', 'RETRY_WAIT'] } },
     data: { status: 'FAILED', finishedAt: now(), errorCode: f.errorCode, errorMessage: f.message },
   });
-  await transition(tx, 'job', run.jobId, 'FAILED');
   await appendRunEvent(tx, run.id, 'run.failed', { errorCode: f.errorCode, message: f.message });
+  if (await enterPartialReview(tx, run)) return true;
+  await transition(tx, 'job', run.jobId, 'FAILED');
   await releaseHold(tx, run, 'FAILED');
   return true;
 }
@@ -257,8 +279,10 @@ export async function cancelRun(
     where: { runId: run.id, status: { in: ['PROPOSED', 'ACCEPTED'] } },
     data: { status: 'CANCELLED' },
   });
-  await transition(tx, 'job', run.jobId, 'CANCELLED');
   await appendRunEvent(tx, run.id, 'run.cancelled');
+  // 16：模板 Run 取消前已有交付的节点 → 部分交付待验收（冻结保留）
+  if (await enterPartialReview(tx, run)) return 'CANCELLED';
+  await transition(tx, 'job', run.jobId, 'CANCELLED');
   await releaseHold(tx, run, 'USER_CANCELLED');
   return 'CANCELLED';
 }
@@ -267,7 +291,11 @@ export async function cancelRun(
 export async function succeedRun(tx: Tx, run: LockedRun): Promise<boolean> {
   const ok = await transition(tx, 'run', run.id, 'SUCCEEDED', { finishedAt: now() });
   if (!ok) return false;
-  await transition(tx, 'job', run.jobId, 'REVIEWING');
+  await transition(tx, 'job', run.jobId, 'REVIEWING', {
+    reviewingAt: now(),
+    reviewRemindedAt: null,
+    partialDelivery: false,
+  });
   await appendRunEvent(tx, run.id, 'run.succeeded');
   return true;
 }

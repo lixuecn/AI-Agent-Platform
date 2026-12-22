@@ -64,6 +64,11 @@ model User {
   idempotencyKeys   IdempotencyRecord[]
   artifacts         Artifact[]
   workflows         Workflow[]
+  /// 16：验收处理单（经办人）、评价、举报、站内通知
+  handledCases      ReviewCase[]            @relation("ReviewCaseHandler")
+  agentReviews      AgentReview[]
+  reviewReports     ReviewReport[]
+  notifications     Notification[]
 
   @@map("users")
 }
@@ -384,6 +389,9 @@ model Agent {
   healthChecks   AgentHealthCheck[]
   pricing        AgentPricing[]
   rewardEntries  DeveloperRewardLedger[]
+  /// 16：评价与评分统计
+  reviews        AgentReview[]
+  ratingStat     AgentRatingStat?
 
   @@index([developerId, updatedAt])
   @@index([status, visibility])
@@ -740,9 +748,13 @@ model DeveloperRewardLedger {
   reason         String?
   createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  agent    Agent?                 @relation(fields: [agentId], references: [id], onDelete: Restrict)
-  reversed DeveloperRewardLedger? @relation("RewardReversal", fields: [reversalOf], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  reversal DeveloperRewardLedger? @relation("RewardReversal")
+  agent      Agent?                 @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  /// 16：来源任务、报价项与调用外键（NOT VALID，不回溯 16 之前的历史行）
+  job        Job?                   @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  quoteItem  QuoteItem?             @relation(fields: [quoteItemId], references: [id], onDelete: Restrict)
+  invocation AgentInvocation?       @relation(fields: [invocationId], references: [id], onDelete: Restrict)
+  reversed   DeveloperRewardLedger? @relation("RewardReversal", fields: [reversalOf], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  reversal   DeveloperRewardLedger? @relation("RewardReversal")
 
   @@index([developerId, createdAt])
   @@index([jobId])
@@ -882,42 +894,53 @@ model QuoteItem {
   reasons        Json     @default("[]")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  quote        Quote            @relation(fields: [quoteId], references: [id], onDelete: Cascade)
-  agentVersion AgentVersion     @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
-  pricing      AgentPricing     @relation(fields: [priceVersionId], references: [id], onDelete: Restrict)
+  quote        Quote                   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  agentVersion AgentVersion            @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+  pricing      AgentPricing            @relation(fields: [priceVersionId], references: [id], onDelete: Restrict)
   assignments  TaskAssignment[]
+  rewards      DeveloperRewardLedger[]
 
   @@unique([quoteId, subtaskKey])
   @@map("quote_items")
 }
 
 model Job {
-  id            String    @id @default(uuid()) @db.Uuid
-  ownerId       String    @map("owner_id") @db.Uuid
-  title         String
-  description   String
-  mode          JobMode
-  input         Json
-  attachmentIds String[]  @map("attachment_ids") @db.Uuid
-  budgetCredits Int       @map("budget_credits")
+  id               String    @id @default(uuid()) @db.Uuid
+  ownerId          String    @map("owner_id") @db.Uuid
+  title            String
+  description      String
+  mode             JobMode
+  input            Json
+  attachmentIds    String[]  @map("attachment_ids") @db.Uuid
+  budgetCredits    Int       @map("budget_credits")
   /// 首次受理的报价（重新执行的报价记在 Run 上）
-  quoteId       String    @unique @map("quote_id") @db.Uuid
-  status        JobStatus @default(QUEUED)
-  currentRunId  String?   @unique @map("current_run_id") @db.Uuid
-  deadline      DateTime? @db.Timestamptz(3)
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  quoteId          String    @unique @map("quote_id") @db.Uuid
+  status           JobStatus @default(QUEUED)
+  currentRunId     String?   @unique @map("current_run_id") @db.Uuid
+  deadline         DateTime? @db.Timestamptz(3)
+  /// 16：进入待验收的时间（提醒与超期从这里计时）、已提醒时间、是否部分交付、验收完成时间
+  reviewingAt      DateTime? @map("reviewing_at") @db.Timestamptz(3)
+  reviewRemindedAt DateTime? @map("review_reminded_at") @db.Timestamptz(3)
+  partialDelivery  Boolean   @default(false) @map("partial_delivery")
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  owner       User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
-  currentRun  Run?          @relation("JobCurrentRun", fields: [currentRunId], references: [id], onDelete: Restrict)
-  runs        Run[]         @relation("JobRuns")
+  owner       User                    @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  currentRun  Run?                    @relation("JobCurrentRun", fields: [currentRunId], references: [id], onDelete: Restrict)
+  runs        Run[]                   @relation("JobRuns")
   subtasks    Subtask[]
   consents    DataConsent[]
-  retryQuotes Quote[]       @relation("QuoteRetryOf")
+  retryQuotes Quote[]                 @relation("QuoteRetryOf")
   creditHolds CreditHold[]
+  reviewCases ReviewCase[]
+  reviews     AgentReview[]
+  rewards     DeveloperRewardLedger[]
 
   @@index([ownerId, createdAt])
   @@index([ownerId, status])
+  /// 16：待验收提醒与超期扫描
+  @@index([status, reviewingAt])
   @@map("jobs")
 }
 
@@ -984,6 +1007,9 @@ model Run {
   events      RunEvent[]
   consent     DataConsent?
   artifacts   Artifact[]
+  /// 16：本 Run 的验收处理单；作为重做新 Run 被引用
+  reviewCase  ReviewCase?      @relation("ReviewCaseRun")
+  redoOf      ReviewCase?      @relation("ReviewCaseNewRun")
 
   /// 15：模板任务冻结的工作流版本与整次 Run 总期限（单服务任务为空）
   workflowVersionId String?          @map("workflow_version_id") @db.Uuid
@@ -1070,10 +1096,11 @@ model AgentInvocation {
   finishedAt          DateTime?        @map("finished_at") @db.Timestamptz(3)
   updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  nodeRun      NodeRun             @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
-  agentVersion AgentVersion        @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+  nodeRun      NodeRun                 @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
+  agentVersion AgentVersion            @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
   attempts     InvocationAttempt[]
   artifacts    Artifact[]
+  rewards      DeveloperRewardLedger[]
 
   @@unique([agentVersionId, externalTaskId])
   @@index([status, updatedAt])
@@ -1299,4 +1326,144 @@ model WorkflowVersion {
 
   @@unique([workflowId, version])
   @@map("workflow_versions")
+}
+
+// ───────────── 16 成果验收、结算与评价 ─────────────
+
+enum ReviewCaseKind {
+  REJECTED
+  OVERDUE
+}
+
+enum ReviewCaseStatus {
+  OPEN
+  MANUAL
+  REDONE
+  ACCEPTED
+  SETTLED
+  REFUNDED
+}
+
+/// 验收处理单（16 DES-002）：每个 Run 至多一条。拒绝原因一经写入不可修改（触发器）。
+model ReviewCase {
+  id          String           @id @default(uuid()) @db.Uuid
+  jobId       String           @map("job_id") @db.Uuid
+  runId       String           @unique @map("run_id") @db.Uuid
+  kind        ReviewCaseKind
+  status      ReviewCaseStatus
+  reason      String?
+  expectation String?
+  /// 拒绝时已用满重做次数：只能人工处理
+  overLimit   Boolean          @default(false) @map("over_limit")
+  /// 重做创建的新 Run
+  newRunId    String?          @unique @map("new_run_id") @db.Uuid
+  handledBy   String?          @map("handled_by") @db.Uuid
+  handledAt   DateTime?        @map("handled_at") @db.Timestamptz(3)
+  note        String?
+  escalatedAt DateTime?        @map("escalated_at") @db.Timestamptz(3)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  job     Job   @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  run     Run   @relation("ReviewCaseRun", fields: [runId], references: [id], onDelete: Restrict)
+  newRun  Run?  @relation("ReviewCaseNewRun", fields: [newRunId], references: [id], onDelete: Restrict)
+  handler User? @relation("ReviewCaseHandler", fields: [handledBy], references: [id], onDelete: Restrict)
+
+  @@index([jobId, createdAt])
+  @@index([status, createdAt])
+  @@map("review_cases")
+}
+
+enum AgentReviewStatus {
+  VISIBLE
+  HIDDEN
+}
+
+/// 评价（16 DES-004）：每个任务、每个实际交付的服务、每个评价人一条；rating 1–5，comment ≤ 1000（CHECK）。
+model AgentReview {
+  id         String            @id @default(uuid()) @db.Uuid
+  jobId      String            @map("job_id") @db.Uuid
+  agentId    String            @map("agent_id") @db.Uuid
+  reviewerId String            @map("reviewer_id") @db.Uuid
+  rating     Int               @db.SmallInt
+  comment    String            @default("")
+  status     AgentReviewStatus @default(VISIBLE)
+  /// 防刷：同一评价人对同一服务 24 小时内的多条评价只有第一条计入评分
+  counted    Boolean           @default(true)
+  createdAt  DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  job      Job            @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  agent    Agent          @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  reviewer User           @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+  reports  ReviewReport[]
+
+  @@unique([jobId, agentId, reviewerId])
+  @@index([agentId, createdAt])
+  @@index([reviewerId, agentId, createdAt])
+  @@map("reviews")
+}
+
+/// 评价举报（P0 只记录，处理见 18）
+model ReviewReport {
+  id         String   @id @default(uuid()) @db.Uuid
+  reviewId   String   @map("review_id") @db.Uuid
+  reporterId String   @map("reporter_id") @db.Uuid
+  reason     String
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  review   AgentReview @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  reporter User        @relation(fields: [reporterId], references: [id], onDelete: Restrict)
+
+  @@unique([reviewId, reporterId])
+  @@map("review_reports")
+}
+
+/// 服务质量统计（16 DES-004，每 10 分钟刷新）：评分（近 90 天）、成功率（10，近 30 天）、
+/// 推荐排序用的质量分与热门口径（近 30 天验收通过次数）
+model AgentRatingStat {
+  agentId        String   @id @map("agent_id") @db.Uuid
+  avgRating      Float?   @map("avg_rating")
+  sampleCount    Int      @default(0) @map("sample_count")
+  windowDays     Int      @map("window_days")
+  successRate    Float?   @map("success_rate")
+  successSamples Int      @default(0) @map("success_samples")
+  /// 推荐排序：(成功率分 + 评分分) / 2，样本不足的分量取中性先验 0.5
+  quality        Float    @default(0.5)
+  accepted30d    Int      @default(0) @map("accepted_30d")
+  refreshedAt    DateTime @map("refreshed_at") @db.Timestamptz(3)
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Restrict)
+
+  @@map("agent_rating_stats")
+}
+
+/// 站内通知（16 最小实现）：business_key 唯一保证同一提醒只发一次
+model Notification {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  type        String
+  title       String
+  body        String
+  jobId       String?   @map("job_id") @db.Uuid
+  businessKey String    @unique @map("business_key")
+  readAt      DateTime? @map("read_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+/// 对账告警（16 TASK-001.01，18 展示）：同一差异按 business_key 只记一条
+model ReconcileAlert {
+  id          String   @id @default(uuid()) @db.Uuid
+  kind        String
+  businessKey String   @unique @map("business_key")
+  detail      Json
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("reconcile_alerts")
 }

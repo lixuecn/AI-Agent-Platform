@@ -22,3 +22,16 @@ export class CreditsError extends Error {
     this.name = 'CreditsError';
   }
 }
+
+/** 验收、重做与评价的领域错误（16）。api 将 code 映射为统一错误响应。 */
+export type AcceptanceErrorCode = 'NOT_FOUND' | 'INVALID_STATE' | 'CONFLICT' | 'FORBIDDEN';
+
+export class AcceptanceError extends Error {
+  constructor(
+    public readonly code: AcceptanceErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AcceptanceError';
+  }
+}

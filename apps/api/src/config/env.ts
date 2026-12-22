@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { REVIEW_LIMITS } from '@agent-studio/contracts';
 import { credentials } from '@agent-studio/database';
 import { imageProviderEnvSchema } from '@agent-studio/tools';
 
@@ -48,6 +49,8 @@ export const envSchema = z.object({
     .min(60_000)
     .max(6 * 60 * 60_000)
     .default(30 * 60_000),
+  // 16 REQ-003.02：每个任务的重做次数上限
+  JOB_MAX_REDO: z.coerce.number().int().min(0).max(10).default(REVIEW_LIMITS.maxRedo),
 });
 
 /** 跨字段约束：生产环境禁止 log 邮件（会把重置链接写进日志），smtp 必须配置 SMTP_URL。 */

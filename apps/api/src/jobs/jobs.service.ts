@@ -2,14 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { schemaIssues } from '@agent-studio/agent-gateway';
 import {
-  ACTIVE_JOB_STATUSES,
   type CreateJobRequest,
   type CreateJobResponse,
   type DataRecipient,
   DATA_POLICIES,
   ErrorCode,
   type ErrorDetail,
-  type ExecutableReason,
+  EXECUTABLE_REASON_LABELS,
   EXECUTION_MODES,
   JOB_LIMITS,
   MATCH_FILTER_REASON_LABELS,
@@ -38,21 +37,13 @@ import { PrismaService } from '../infra/prisma.service.js';
 import { RedisService } from '../infra/redis.service.js';
 import { MatchingService } from '../scheduler/matching/matching.service.js';
 import { inputDigestOf, sha256, stableStringify } from './digest.js';
+import { claimIdempotency } from './idempotency.js';
+import { assertJobQuota } from './quota.js';
 import { planTemplate, templateRecipients } from './template-quote.js';
 
-const EXECUTABLE_REASON_LABELS: Record<ExecutableReason, string> = {
-  NOT_FOUND: '服务不存在',
-  NOT_PUBLISHED: '服务未发布',
-  PAUSED: '服务已暂停',
-  DISABLED: '服务已被禁用',
-  PRIVATE: '服务未公开',
-  OFFLINE: '服务当前离线',
-  DEVELOPER_INACTIVE: '服务方身份已失效',
-  CREDENTIAL_REVOKED: '服务凭据不可用',
-};
-
-const IDEMPOTENCY_SCOPE = 'jobs.create';
 const RETRY_IDEMPOTENCY_SCOPE = 'jobs.retry';
+/** 可以重新执行的任务状态（REQ-013；待验收的任务只能经 16 的拒绝 → 重做） */
+const RETRYABLE_JOB: string[] = ['FAILED', 'CANCELLED'];
 /** P0 单节点任务的子任务键 */
 const MAIN_KEY = 'main';
 
@@ -501,7 +492,7 @@ export class JobsService {
   ) {
     const job = await db.job.findUnique({ where: { id: jobId } });
     if (!job || job.ownerId !== userId) throw notFound();
-    if (job.status !== 'FAILED' && job.status !== 'CANCELLED')
+    if (!RETRYABLE_JOB.includes(job.status))
       throw new AppException(
         ErrorCode.INVALID_STATE,
         job.status === 'REVIEWING'
@@ -593,37 +584,24 @@ export class JobsService {
     }
     if ((await pricing.currentFeeRule(tx)).version !== quote.feeRuleVersion) throw stale();
 
+    // 重新执行：先锁任务行并复核来源状态（16 CR B-01/B-02）。锁顺序与验收一致（任务 → 积分），
+    // 且只允许 FAILED / CANCELLED 重新执行：待验收的任务只能经 16 的拒绝 → 重做进入新 Run
+    if (quote.jobId) {
+      const job = await tx.$queryRaw<{ id: string; owner_id: string; status: string }[]>`
+        SELECT id, owner_id, status::text FROM jobs WHERE id = ${quote.jobId}::uuid FOR UPDATE`;
+      if (!job[0] || job[0].owner_id !== user.id) throw notFound();
+      if (!RETRYABLE_JOB.includes(job[0].status))
+        throw new AppException(ErrorCode.INVALID_STATE, '任务当前状态不能重新执行');
+    }
+
     // 配额（REQ-012）：锁住积分账户，同一用户的受理串行化后再计数
-    await tx.$queryRaw`SELECT user_id FROM credit_accounts WHERE user_id = ${user.id}::uuid FOR UPDATE`;
-    const active = await tx.job.count({
-      where: {
-        ownerId: user.id,
-        status: { in: [...ACTIVE_JOB_STATUSES] },
-        // 结果待核对的不计入（CR 第 3 轮 N-05）
-        NOT: { currentRun: { is: { status: 'UNKNOWN_OUTCOME' } } },
-      },
-    });
-    if (active >= JOB_LIMITS.userMaxActiveJobs)
-      throw new AppException(
-        ErrorCode.QUOTA_EXCEEDED,
-        `进行中的任务最多 ${JOB_LIMITS.userMaxActiveJobs} 个，请等待完成后再提交`,
-      );
-    const today = await tx.run.count({
-      where: { job: { ownerId: user.id }, createdAt: { gt: new Date(Date.now() - 86_400_000) } },
-    });
-    if (today >= JOB_LIMITS.userMaxDailyJobs)
-      throw new AppException(
-        ErrorCode.QUOTA_EXCEEDED,
-        `24 小时内最多受理 ${JOB_LIMITS.userMaxDailyJobs} 个任务`,
-      );
+    await assertJobQuota(tx, user.id);
 
     // 任务：新建，或重新执行时回到排队（新 Run，历史保留）
     let jobId: string;
     let runNo = 1;
     if (quote.jobId) {
-      const job = await tx.$queryRaw<{ id: string; owner_id: string; status: string }[]>`
-        SELECT id, owner_id, status::text FROM jobs WHERE id = ${quote.jobId}::uuid FOR UPDATE`;
-      if (!job[0] || job[0].owner_id !== user.id) throw notFound();
+      // 任务行已在配额检查前锁住并复核
       // 重新执行发送的是原任务输入：报价确认的输入、附件与能力必须与原任务一致（CR）
       const orig = await tx.job.findUniqueOrThrow({
         where: { id: quote.jobId },
@@ -639,9 +617,14 @@ export class JobsService {
       )
         throw stale('任务输入与重新执行报价不一致，请重新报价');
       if (
-        !(await runs.transition(tx, 'job', quote.jobId, 'QUEUED', {
-          budgetCredits: body.budgetCredits,
-        }))
+        !(await runs.transition(
+          tx,
+          'job',
+          quote.jobId,
+          'QUEUED',
+          { budgetCredits: body.budgetCredits },
+          { status: { in: RETRYABLE_JOB } },
+        ))
       )
         throw new AppException(ErrorCode.INVALID_STATE, '任务当前状态不能重新执行');
       jobId = quote.jobId;
@@ -879,43 +862,4 @@ function noMatch(filtered: Partial<Record<MatchFilterReason, number>>, complete:
 function nameOf(snapshot: unknown, fallback: string): string {
   const n = (snapshot as { name?: unknown } | null)?.name;
   return typeof n === 'string' && n ? n : fallback;
-}
-
-type Claim<T = CreateJobResponse> =
-  { replayed: true; body: T; responseStatus: number } | { replayed: false; recordId: string };
-
-/**
- * 幂等（REQ-002.04）：键按用户与作用域隔离，24 小时有效。插入与业务写入同事务：
- * 并发同键的插入在唯一索引上等待前者提交，之后读到记录并返回首次响应；前者回滚则由后者执行。
- */
-async function claimIdempotency<T = CreateJobResponse>(
-  tx: TransactionClient,
-  userId: string,
-  key: string,
-  hash: string,
-  scope: string = IDEMPOTENCY_SCOPE,
-): Promise<Claim<T>> {
-  // 过期记录，以及旧版本遗留的“处理中”记录（现在认领与响应同事务提交，已提交的不会是 0）一并清理（R4-04）
-  await tx.idempotencyRecord.deleteMany({
-    where: { userId, scope, key, OR: [{ expiresAt: { lte: new Date() } }, { responseStatus: 0 }] },
-  });
-  const expiresAt = new Date(Date.now() + JOB_LIMITS.idempotencyTtlMs);
-  const inserted = await tx.$queryRaw<{ id: string }[]>`
-    INSERT INTO idempotency_records
-      (id, user_id, scope, key, request_hash, response_status, response_body, expires_at)
-    VALUES (gen_random_uuid(), ${userId}::uuid, ${scope}, ${key}, ${hash}, 0, '{}'::jsonb, ${expiresAt})
-    ON CONFLICT (user_id, scope, key) DO NOTHING
-    RETURNING id`;
-  if (inserted[0]) return { replayed: false, recordId: inserted[0].id };
-  const rec = await tx.idempotencyRecord.findUnique({
-    where: { userId_scope_key: { userId, scope, key } },
-  });
-  if (!rec) throw new AppException(ErrorCode.CONFLICT, '请求正在处理，请稍后重试');
-  if (rec.requestHash !== hash)
-    throw new AppException(ErrorCode.IDEMPOTENCY_CONFLICT, '幂等键已用于不同的请求');
-  return {
-    replayed: true,
-    body: rec.responseBody as unknown as T,
-    responseStatus: rec.responseStatus,
-  };
 }

@@ -31,12 +31,12 @@
     - 新增 `packages/database/src/repositories/rewards.ts`、`apps/api/src/rewards/*`、`apps/web/src/features/rewards/api.ts`、`apps/web/src/pages/developer/Rewards.tsx`、对应测试；
     - 修改 `apps/api/src/app.module.ts`、`apps/web/src/{navigation,router}.tsx`、`apps/web/src/features/credits/api.ts`。
   - 结果：数据库 10 项、接口 3 项、E2E 1 项通过。
-- [ ] TASK-004 对账扩展（部分完成）
+- [x] TASK-004 对账扩展
   - 关联：REQ-005；DES-004
   - 前置依赖：TASK-003；[13 TASK-001](../13-job-dispatch/task.md)（quotes 表，已完成）；[16 TASK-001](../16-acceptance-reviews/task.md)（结算与发奖写入）
   - 验证：`rewards.int-spec.ts`（REQ-005 用例）；TASK-004.02 由 16 补 `reconcile-v2.int-spec.ts`。
   - [x] TASK-004.01 奖励账户余额 = 流水之和（`reconcileRewards`）：人为制造差异后能报告。
-  - [ ] TASK-004.02 SETTLED 冻结与报价项、COMPLETED Job 与奖励的一致性检查（移交 [16 TASK-001](../16-acceptance-reviews/task.md)）
+  - [x] TASK-004.02 SETTLED 冻结与报价项、COMPLETED Job 与奖励的一致性检查（移交 [16 TASK-001](../16-acceptance-reviews/task.md)）。2026-12-22 由 16 完成：`acceptance.reconcileSettlements` 独立计算应收额与明细、核对奖励恰一条，奖励流水 `job_id` / `quote_item_id` / `invocation_id` 外键（NOT VALID）；`apps/api/test/reconcile-v2.int-spec.ts` 4/4 通过。
 
 ## 测试记录（2026-12-20）
 

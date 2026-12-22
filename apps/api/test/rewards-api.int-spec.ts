@@ -37,18 +37,73 @@ async function pricedAgent(email: string, credits: number) {
   return { dev, agentId: body.id as string, versionId: version.id };
 }
 
+/**
+ * 16 TASK-001.02 给奖励流水补了任务与报价项外键：建一个真实的报价、任务与 n 个报价项。
+ */
+async function sources(
+  v: { dev: { userId: string }; agentId: string; versionId: string },
+  n: number,
+) {
+  const db = prismaOf(app);
+  const version = await db.agentVersion.findUniqueOrThrow({ where: { id: v.versionId } });
+  const quote = await db.quote.create({
+    data: {
+      ownerId: v.dev.userId,
+      title: 't',
+      description: 'd',
+      mode: 'AGENT',
+      input: {},
+      attachmentIds: [],
+      inputDigest: 'x',
+      budgetCredits: 1,
+      serviceCredits: 1,
+      platformFee: 0,
+      total: 1,
+      feeRuleVersion: 1,
+      dataRecipients: [],
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  const ids = Array.from({ length: n }, () => randomUUID());
+  await db.quoteItem.createMany({
+    data: ids.map((id, i) => ({
+      id,
+      quoteId: quote.id,
+      subtaskKey: `s${i}`,
+      capabilityId: 'text.copywrite',
+      agentId: v.agentId,
+      agentVersionId: v.versionId,
+      priceVersionId: version.priceVersionId!,
+      serviceCredits: 1,
+    })),
+  });
+  const job = await db.job.create({
+    data: {
+      ownerId: v.dev.userId,
+      title: 't',
+      description: 'd',
+      mode: 'AGENT',
+      input: {},
+      budgetCredits: 1,
+      quoteId: quote.id,
+    },
+  });
+  return { jobId: job.id, ids };
+}
+
 const URL = '/api/v1/developer/rewards';
 
 describe('11 REQ-004 开发者贡献奖励接口', () => {
   it('返回自己的余额、累计发放与流水（来源服务与版本），不含用户身份与任务内容', async () => {
     const a = await pricedAgent('ra@example.com', 100);
     const b = await pricedAgent('rb@example.com', 70);
-    const jobId = randomUUID();
-    const q1 = randomUUID();
+    const src = await sources(a, 3);
+    const jobId = src.jobId;
+    const [q1, q2, q3] = src.ids as [string, string, string];
     await rewards.grantRewards(prismaOf(app), [
       { quoteItemId: q1, agentVersionId: a.versionId, serviceCredits: 100, jobId },
-      { quoteItemId: randomUUID(), agentVersionId: a.versionId, serviceCredits: 100, jobId },
-      { quoteItemId: randomUUID(), agentVersionId: b.versionId, serviceCredits: 70, jobId },
+      { quoteItemId: q2, agentVersionId: a.versionId, serviceCredits: 100, jobId },
+      { quoteItemId: q3, agentVersionId: b.versionId, serviceCredits: 70, jobId },
     ]);
     await rewards.reverseReward(prismaOf(app), {
       quoteItemId: q1,
@@ -95,10 +150,11 @@ describe('11 REQ-004 开发者贡献奖励接口', () => {
 
   it('分页与日期筛选；没有奖励时余额为 0', async () => {
     const a = await pricedAgent('rp@example.com', 10);
+    const src = await sources(a, 3);
     await rewards.grantRewards(
       prismaOf(app),
-      Array.from({ length: 3 }, () => ({
-        quoteItemId: randomUUID(),
+      src.ids.map((quoteItemId) => ({
+        quoteItemId,
         agentVersionId: a.versionId,
         serviceCredits: 10,
       })),

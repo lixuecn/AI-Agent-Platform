@@ -21,7 +21,6 @@ import {
   createJobSchema,
   ErrorCode,
   IDEMPOTENCY_HEADER,
-  idempotencyKeySchema,
   JOB_LIMITS,
   type JobDetailView,
   type JobListQuery,
@@ -37,6 +36,7 @@ import { CurrentUser, Public, SkipSession } from '../auth/decorators.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { AttachmentsService } from './attachments.service.js';
+import { idempotencyKey } from './idempotency.js';
 import { JobsQueryService } from './jobs-query.service.js';
 import { JobsService } from './jobs.service.js';
 
@@ -46,17 +46,6 @@ const uuid = () =>
   });
 
 const retrySchema = z.object({ budgetCredits: z.number().int().min(0).max(10_000_000).optional() });
-
-function idempotencyKey(raw: string | undefined): string {
-  if (!raw)
-    throw new AppException(ErrorCode.IDEMPOTENCY_KEY_REQUIRED, '缺少 Idempotency-Key 请求头');
-  const r = idempotencyKeySchema.safeParse(raw);
-  if (!r.success)
-    throw new AppException(ErrorCode.VALIDATION_FAILED, r.error.issues[0]!.message, [
-      { path: IDEMPOTENCY_HEADER, message: r.error.issues[0]!.message },
-    ]);
-  return r.data;
-}
 
 /** 任务（13 REQ-001/002/013/014）。 */
 @Controller('jobs')

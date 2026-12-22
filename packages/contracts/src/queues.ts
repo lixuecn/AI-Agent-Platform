@@ -15,8 +15,12 @@ export const QueueName = {
   ARTIFACT_INGEST: 'artifact-ingest',
   /** 14：运行事件保留清理（每日） */
   EVENTS_RETENTION: 'events-retention',
-  /** 16：验收结算（预留） */
+  /** 16：验收后结算与奖励对账 */
   SETTLEMENT: 'settlement',
+  /** 16：待验收提醒与超期转人工 */
+  REVIEW_REMINDER: 'review-reminder',
+  /** 16：评分统计（每 10 分钟） */
+  RATING_ROLLUP: 'rating-rollup',
   /** 15：工作流编排（DAG 编排器，唯一推进者） */
   WORKFLOW_CONTROL: 'workflow-control',
 } as const;

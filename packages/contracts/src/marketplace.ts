@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AgentReviewsView, RatingSummary } from './acceptance';
 import type { AgentHealthStatus } from './governance';
 import { AGENT_CATEGORIES, type AgentCategory, DATA_POLICIES, EXECUTION_MODES } from './registry';
 
@@ -20,7 +21,7 @@ export const MARKET_SORT_LABELS: Record<MarketSort, string> = {
 export const MARKET_PAGE_SIZE = 20;
 export const MARKET_MAX_PAGE_SIZE = 50;
 export const MARKET_FEATURED_COUNT = 8;
-/** 评分、成功率可信所需的最少样本数（PRD FR-06：样本不足不展示评分数值） */
+/** 成功率可信所需的最少样本数（PRD FR-06：样本不足不展示数值）；评分的门槛由 16 定义（RATING_LIMITS.minSamples） */
 export const MIN_TRUSTED_SAMPLES = 5;
 /** 详情页最多展示的使用示例（取自版本输入 Schema 的 `examples`，随版本冻结） */
 export const MARKET_MAX_EXAMPLES = 3;
@@ -66,7 +67,8 @@ export interface MarketAgentCard {
   /** 离线：展示但不可调用 */
   callable: boolean;
   /** 平均星级 1–5（16 提供） */
-  rating: SampledValue;
+  /** 平均星级 1–5（16 统计，近 90 天、样本 ≥ 3 才可信） */
+  rating: RatingSummary;
   /** 成功率 0–1（10 指标提供） */
   successRate: SampledValue;
   executionMode: (typeof EXECUTION_MODES)[number];
@@ -102,8 +104,8 @@ export interface MarketAgentDetail extends MarketAgentCard {
   dataPolicy: (typeof DATA_POLICIES)[number];
   dataPolicyNote: string | null;
   developer: { displayName: string; bio: string | null };
-  /** 评价（16 提供；接入前为空） */
-  reviews: { items: unknown[]; total: number };
+  /** 评价首页（16；更多用 GET /agents/:id/reviews?cursor= 分页） */
+  reviews: AgentReviewsView;
 }
 
 // ───────────── 规则匹配（REQ-003，供 13 报价调用） ─────────────
@@ -112,6 +114,40 @@ export interface MarketAgentDetail extends MarketAgentCard {
 export const MATCH_WEIGHTS = { skill: 0.4, quality: 0.3, price: 0.2, load: 0.1 } as const;
 /** 质量样本不足时使用的中性先验 */
 export const MATCH_QUALITY_PRIOR = 0.5;
+/** 质量输入：value 已归一化到 0–1（评分用 normalizeRating），samples 为样本数 */
+export interface QualityInput {
+  value: number | null;
+  samples: number;
+}
+
+/** 平均星级（1–5）归一化到 0–1（16 定义评分，供推荐与匹配质量分使用） */
+export const normalizeRating = (avg: number) => Math.min(1, Math.max(0, (avg - 1) / 4));
+
+/**
+ * 质量分（PRD FR-08：成功率 + 评分）：两项各自在样本达到门槛时取值，否则取中性先验，再取平均。
+ * 成功率门槛 MIN_TRUSTED_SAMPLES，评分门槛 ratingMinSamples（16 RATING_LIMITS.minSamples，由调用方传入，规则只在 16 定义）。
+ * 市场推荐排序（Worker 汇总写入 agent_rating_stats.quality）与匹配打分共用本函数。
+ */
+export function qualityScore(
+  successRate: QualityInput,
+  rating: QualityInput,
+  ratingMinSamples: number,
+): {
+  quality: number;
+  successRate: { value: number; trusted: boolean };
+  rating: { value: number; trusted: boolean };
+} {
+  const part = (v: QualityInput, min: number) => {
+    const trusted = v.value !== null && v.samples >= min;
+    return {
+      value: trusted ? Math.min(1, Math.max(0, v.value!)) : MATCH_QUALITY_PRIOR,
+      trusted,
+    };
+  };
+  const sr = part(successRate, MIN_TRUSTED_SAMPLES);
+  const rt = part(rating, ratingMinSamples);
+  return { quality: (sr.value + rt.value) / 2, successRate: sr, rating: rt };
+}
 /** 每个能力返回的候选数 */
 export const MATCH_TOP_N = 5;
 /** 满载服务可接受的最长排队时间（假设值，超时由 13 处理） */

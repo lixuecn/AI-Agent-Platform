@@ -17,7 +17,7 @@ const CARD = {
   price: { mode: 'free', credits: 0 },
   health: 'HEALTHY',
   callable: true,
-  rating: { value: null, sampleCount: 0, trusted: false },
+  rating: { value: null, sampleCount: 0, trusted: false, windowDays: 90 },
   successRate: { value: null, sampleCount: 0, trusted: false },
   executionMode: 'sync',
   p50Ms: null,
@@ -128,7 +128,17 @@ describe('12 CR2 详情页会话失败可重试', () => {
           dataPolicy: 'task-input-only',
           dataPolicyNote: null,
           developer: { displayName: 'dev', bio: null },
-          reviews: { items: [], total: 0 },
+          reviews: {
+            stats: {
+              value: null,
+              sampleCount: 0,
+              trusted: false,
+              windowDays: 90,
+              refreshedAt: null,
+            },
+            items: [],
+            nextCursor: null,
+          },
         });
       }),
     );

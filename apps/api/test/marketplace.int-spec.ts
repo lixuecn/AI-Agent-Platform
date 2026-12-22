@@ -194,7 +194,12 @@ describe('12 REQ-002 Agent 详情', () => {
       dataPolicy: 'retain-logs-30d',
       dataPolicyNote: '日志 30 天后删除',
       outputDescription: '返回图片链接',
-      reviews: { items: [], total: 0 },
+      // 16：第一页评价与评分摘要（没有评价与统计）
+      reviews: {
+        stats: { value: null, sampleCount: 0, trusted: false, windowDays: 90, refreshedAt: null },
+        items: [],
+        nextCursor: null,
+      },
     });
     expect(d.inputFields).toEqual([
       {

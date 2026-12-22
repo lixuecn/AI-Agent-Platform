@@ -5,6 +5,7 @@ import {
   AGENT_HEALTH_LABELS,
   type AgentHealthStatus,
   type MarketAgentCard,
+  type RatingSummary,
   type SampledValue,
 } from '@agent-studio/contracts';
 
@@ -26,10 +27,11 @@ export function priceText(p: MarketAgentCard['price']) {
 export const modeText = (m: MarketAgentCard['executionMode']) => (m === 'sync' ? '同步' : '异步');
 
 /** 评分：样本不足不展示数值（PRD FR-06）。 */
-export function ratingText(r: SampledValue) {
+/** 评分：附样本数与统计窗口（PRD FR-15）；样本不足不显示数值（16 REQ-006） */
+export function ratingText(r: RatingSummary) {
   return r.trusted && r.value !== null
-    ? `${r.value.toFixed(1)} 分（${r.sampleCount} 条）`
-    : '暂无可信评分';
+    ? `${r.value.toFixed(1)} 分（近 ${r.windowDays} 天 ${r.sampleCount} 条）`
+    : `暂无可信评分（近 ${r.windowDays} 天 ${r.sampleCount} 条）`;
 }
 
 export function successText(r: SampledValue) {

@@ -35,6 +35,8 @@ const EXPECTED: Record<StateMachineName, string[]> = {
     'REVIEWING>DISPUTED',
     'REVIEWING>RUNNING',
     'REVIEWING>FAILED',
+    // 16：重做回到排队（新 Run）
+    'REVIEWING>QUEUED',
     'DISPUTED>COMPLETED',
     'DISPUTED>FAILED',
     'FAILED>QUEUED',

@@ -1,9 +1,9 @@
 import {
-  MATCH_QUALITY_PRIOR,
   MATCH_QUEUE_MAX_WAIT_MS,
   MATCH_WEIGHTS,
   type MatchScore,
-  MIN_TRUSTED_SAMPLES,
+  qualityScore,
+  RATING_LIMITS,
 } from '@agent-studio/contracts';
 
 /** 评分输入（12 DES-002）：全部来自同一次快照，保证相同输入得到相同结果。 */
@@ -11,7 +11,7 @@ export interface ScoreInput {
   /** 命中的所需能力数 / 所需能力总数 */
   matched: number;
   required: number;
-  /** 成功率与平均星级（0–1，已归一化）及样本数；接入前为 null */
+  /** 成功率与平均星级（0–1，已归一化）及样本数；没有统计为 null */
   successRate: { value: number | null; samples: number };
   rating: { value: number | null; samples: number };
   /** 报价合计（服务费 + 平台费）与预算 */
@@ -25,17 +25,13 @@ export interface ScoreInput {
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 const round = (n: number, d: number) => Math.round(n * 10 ** d) / 10 ** d;
 
-/** 单项质量分：样本足够时取值，否则用中性先验。 */
-function qualityPart(v: { value: number | null; samples: number }) {
-  const trusted = v.value !== null && v.samples >= MIN_TRUSTED_SAMPLES;
-  return { value: trusted ? clamp01(v.value!) : MATCH_QUALITY_PRIOR, trusted };
-}
+/** 质量分：成功率与评分各按自己的样本门槛取值或用中性先验（规则见 contracts qualityScore）。 */
+const qualityOf = (i: ScoreInput) =>
+  qualityScore(i.successRate, i.rating, RATING_LIMITS.minSamples);
 
 export function scoreOf(i: ScoreInput): { score: MatchScore; insufficientSamples: boolean } {
   const skill = i.required > 0 ? clamp01(i.matched / i.required) : 0;
-  const sr = qualityPart(i.successRate);
-  const rt = qualityPart(i.rating);
-  const quality = (sr.value + rt.value) / 2;
+  const { quality, successRate: sr, rating: rt } = qualityOf(i);
   // 预算为 0 时只有免费服务能通过硬过滤，价格优势按满分
   const price = i.budgetCredits > 0 ? clamp01(1 - i.totalCredits / i.budgetCredits) : 1;
   const load = i.limit > 0 ? clamp01(1 - i.occupancy / i.limit) : 0;
@@ -93,8 +89,9 @@ export function reasonsOf(
   else out.push(`当前负载 ${i.occupancy}/${i.limit}`);
   if (r.insufficientSamples) {
     // 分别说明哪一项用了中性分（CR G2-10）
-    const sr = qualityPart(i.successRate).trusted;
-    const rt = qualityPart(i.rating).trusted;
+    const q = qualityOf(i);
+    const sr = q.successRate.trusted;
+    const rt = q.rating.trusted;
     out.push(
       !sr && !rt
         ? '质量样本不足，按中性分计算'

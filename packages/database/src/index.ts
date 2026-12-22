@@ -1,7 +1,12 @@
 export * from './client';
 export { resetDatabase } from './test-utils/reset';
 export { assertTestDatabaseUrl, migrateDatabase } from './test-utils/migrate';
-export { CreditsError, type CreditsErrorCode } from './errors';
+export {
+  AcceptanceError,
+  type AcceptanceErrorCode,
+  CreditsError,
+  type CreditsErrorCode,
+} from './errors';
 export type { Db, TransactionClient } from './repositories/db';
 export * as credits from './repositories/credits';
 export * as usage from './repositories/usage';
@@ -11,3 +16,4 @@ export * as pricing from './repositories/pricing';
 export * as rewards from './repositories/rewards';
 export * as runs from './repositories/runs';
 export * as workflows from './repositories/workflows';
+export * as acceptance from './repositories/acceptance';

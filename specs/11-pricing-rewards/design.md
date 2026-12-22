@@ -108,10 +108,10 @@
     - E2E：从开发者中心进入，显示余额、累计发放与流水；其他开发者看不到。
 
     `pnpm test:e2e` 37 项通过（2026-12-20）。
-- [ ] DES-004 对账扩展（关联 REQ-005）— 部分完成
+- [x] DES-004 对账扩展（关联 REQ-005）
   - 实现方案：
     - 已完成：`reconcileRewards` 检查奖励账户余额等于流水之和，有流水但没有账户也算差异。
-    - 移交 [16 TASK-001](../16-acceptance-reviews/task.md)：SETTLED 冻结与报价项、Job 终态的一致性检查（`quotes` / `quote_items` 已由 13 建立，结算与发奖由 16 首次写入），差异进入 18 的告警列表。
+    - 移交 [16 TASK-001](../16-acceptance-reviews/task.md)：SETTLED 冻结与报价项、Job 终态的一致性检查（`quotes` / `quote_items` 已由 13 建立，结算与发奖由 16 首次写入），差异进入 18 的告警列表。2026-12-22 已由 16 完成（`reconcileSettlements` + `recordReconcileAlerts`，零金额结算的 RELEASED 冻结同样核对；证据见 16 task.md TASK-001.01/.02）。
   - 涉及文件：`packages/database/src/repositories/rewards.ts`（已完成部分）。
   - 接口与数据变化：对账结果 `RewardReconcileDiff`。
   - 验证方式：`rewards.int-spec.ts` 中 REQ-005 用例。

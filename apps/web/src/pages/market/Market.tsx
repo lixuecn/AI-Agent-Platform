@@ -1,4 +1,5 @@
 import { Button, Col, Flex, Input, Row, Select, Typography } from 'antd';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
   AGENT_CATEGORIES,
@@ -9,7 +10,8 @@ import {
 } from '@agent-studio/contracts';
 import { Empty, ErrorState, Loading } from '../../components/state';
 import { AgentCard } from '../../features/marketplace/AgentCard';
-import { type MarketFilters, useMarketList } from '../../features/marketplace/api';
+import { MARKET_KEY, type MarketFilters, useMarketList } from '../../features/marketplace/api';
+import { ApiError } from '../../lib/api-client';
 import { useCapabilities } from '../../features/registry/api';
 import { usePageTitle } from '../../lib/use-page-title';
 
@@ -43,6 +45,7 @@ export function Market() {
   const [filters, update] = useFilters();
   const caps = useCapabilities();
   const list = useMarketList(filters);
+  const qc = useQueryClient();
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
   const filtered = FILTER_KEYS.some((k) => filters[k]);
 
@@ -165,7 +168,19 @@ export function Market() {
             </Flex>
           )}
           {list.isFetchNextPageError && (
-            <Typography.Text type="danger">加载下一页失败，请重试</Typography.Text>
+            <Flex vertical align="center" gap={4}>
+              <Typography.Text type="danger">
+                {list.error instanceof ApiError ? list.error.message : '加载下一页失败，请重试'}
+              </Typography.Text>
+              {/* 推荐与评分排序的统计刷新后旧游标失效（16 CR I-06）：清空已加载的页，从第一页重新查询 */}
+              <Button
+                size="small"
+                type="link"
+                onClick={() => void qc.resetQueries({ queryKey: [...MARKET_KEY, 'list', filters] })}
+              >
+                从第一页重新加载
+              </Button>
+            </Flex>
           )}
         </>
       )}

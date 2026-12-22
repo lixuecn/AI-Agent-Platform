@@ -8,7 +8,7 @@ import {
 import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { ERROR_HTTP_STATUS, ErrorCode, type ErrorResponse } from '@agent-studio/contracts';
-import { CreditsError } from '@agent-studio/database';
+import { AcceptanceError, CreditsError } from '@agent-studio/database';
 import { resolveRequestId } from '../request-id.js';
 import { AppException } from './app-exception.js';
 
@@ -55,6 +55,14 @@ const CREDITS_ERROR_MAP: Record<CreditsError['code'], ErrorCode> = {
   REWARD_NOT_FOUND: ErrorCode.NOT_FOUND,
 };
 
+/** 验收与评价错误 → 统一错误码（16）。 */
+const ACCEPTANCE_ERROR_MAP: Record<AcceptanceError['code'], ErrorCode> = {
+  NOT_FOUND: ErrorCode.NOT_FOUND,
+  INVALID_STATE: ErrorCode.INVALID_STATE,
+  CONFLICT: ErrorCode.CONFLICT,
+  FORBIDDEN: ErrorCode.FORBIDDEN,
+};
+
 function mapCreditsError(err: CreditsError): { code: ErrorCode; status: number } {
   const code = CREDITS_ERROR_MAP[err.code] ?? ErrorCode.INTERNAL_ERROR;
   return { code, status: ERROR_HTTP_STATUS[code] };
@@ -99,6 +107,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const mapped = mapCreditsError(exception);
       status = mapped.status;
       body = { code: mapped.code, message: exception.message };
+    } else if (exception instanceof AcceptanceError) {
+      const code = ACCEPTANCE_ERROR_MAP[exception.code];
+      status = ERROR_HTTP_STATUS[code];
+      body = { code, message: exception.message };
     } else if (isPrismaUniqueViolation(exception)) {
       status = 409;
       body = { code: ErrorCode.CONFLICT, message: DEFAULT_MESSAGES.CONFLICT! };

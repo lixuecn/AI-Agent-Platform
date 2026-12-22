@@ -7,7 +7,10 @@ import {
   type InputFieldSummary,
   MARKET_MAX_EXAMPLES,
   type MarketAgentCard,
+  type AgentReviewsView,
   type MarketAgentDetail,
+  RATING_LIMITS,
+  type RatingSummary,
   type SampledValue,
 } from '@agent-studio/contracts';
 import type { registry } from '@agent-studio/database';
@@ -23,8 +26,10 @@ type Snapshot = Record<string, unknown>;
 
 const SUMMARY_CHARS = 140;
 
-/** 评分接入前（16）、以及没有质量统计的服务：一律视为样本不足，不展示数值。 */
+/** 没有质量统计的服务：一律视为样本不足，不展示数值。 */
 const NO_SAMPLES: SampledValue = { value: null, sampleCount: 0, trusted: false };
+/** 没有评分统计的服务（16 REQ-006：暂无可信评分） */
+const NO_RATING: RatingSummary = { ...NO_SAMPLES, windowDays: RATING_LIMITS.windowDays };
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const oneOf = <T extends string>(list: readonly T[], v: unknown, fallback: T): T =>
@@ -54,6 +59,7 @@ export function cardOf(
   b: Batch,
   capabilityNames: Map<string, string>,
   quality?: AgentQuality,
+  rating: RatingSummary = NO_RATING,
 ): MarketAgentCard {
   const v = b.version!;
   const s = (v.snapshot ?? {}) as Snapshot;
@@ -73,7 +79,7 @@ export function cardOf(
     price: mode ? { mode: 'fixed', credits } : { mode: 'free', credits: 0 },
     health: healthOf(b),
     callable: b.reason === null,
-    rating: NO_SAMPLES,
+    rating,
     ...qualityFields(quality),
     executionMode: oneOf(EXECUTION_MODES, v.executionMode, 'sync'),
     developerName: b.developerProfile?.displayName ?? '',
@@ -115,8 +121,10 @@ function inputFieldsOf(schema: unknown): InputFieldSummary[] {
 export function detailOf(
   b: Batch,
   capabilityNames: Map<string, string>,
-  quality?: AgentQuality,
+  quality: AgentQuality | undefined,
+  reviews: AgentReviewsView,
 ): MarketAgentDetail {
+  const { refreshedAt: _refreshed, ...rating } = reviews.stats;
   const v = b.version!;
   const s = (v.snapshot ?? {}) as Snapshot;
   const inputSchema = s.inputSchema ?? v.capabilities[0]?.inputSchema;
@@ -125,7 +133,7 @@ export function detailOf(
   const examples = (inputSchema as { examples?: unknown } | undefined)?.examples;
   const limits = (v.limits ?? {}) as { timeoutSeconds?: unknown };
   return {
-    ...cardOf(b, capabilityNames, quality),
+    ...cardOf(b, capabilityNames, quality, rating),
     description: str(s.description) ?? '',
     inputFields: inputFieldsOf(inputSchema),
     outputDescription: str(outputSchema?.description) ?? str(outputSchema?.title),
@@ -138,6 +146,7 @@ export function detailOf(
       displayName: b.developerProfile?.displayName ?? '',
       bio: b.developerProfile?.bio || null,
     },
-    reviews: { items: [], total: 0 },
+    // 评分摘要已在卡片字段中，这里只带第一页评价与刷新时间
+    reviews,
   };
 }

@@ -8,8 +8,64 @@ import { pricedVersion } from './pricing-fixtures';
 import { makeDeveloper } from './registry-fixtures';
 
 const prisma = createPrismaClient(process.env.DATABASE_URL_TEST!);
-beforeEach(() => resetDatabase(prisma));
 afterAll(() => prisma.$disconnect());
+
+/**
+ * 16 TASK-001.02 给奖励流水补了任务、报价项外键：每个用例前建一个真实的报价与任务，
+ * 并预生成一批报价项 ID（`qid()` 依次取用）。
+ */
+let pool: string[] = [];
+let poolJobId = '';
+const qid = () => pool.pop()!;
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  const dev = await makeDeveloper(prisma);
+  const v = await pricedVersion(prisma, dev.id, 1, { name: 'pool' });
+  const quote = await prisma.quote.create({
+    data: {
+      ownerId: dev.id,
+      title: 't',
+      description: 'd',
+      mode: 'AGENT',
+      input: {},
+      attachmentIds: [],
+      inputDigest: 'x',
+      budgetCredits: 1,
+      serviceCredits: 1,
+      platformFee: 0,
+      total: 1,
+      feeRuleVersion: 1,
+      dataRecipients: [],
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  pool = Array.from({ length: 80 }, () => randomUUID());
+  await prisma.quoteItem.createMany({
+    data: pool.map((id, i) => ({
+      id,
+      quoteId: quote.id,
+      subtaskKey: `s${i}`,
+      capabilityId: 'text.copywrite',
+      agentId: v.agentId,
+      agentVersionId: v.versionId,
+      priceVersionId: v.priceVersionId,
+      serviceCredits: 1,
+    })),
+  });
+  poolJobId = (
+    await prisma.job.create({
+      data: {
+        ownerId: dev.id,
+        title: 't',
+        description: 'd',
+        mode: 'AGENT',
+        input: {},
+        budgetCredits: 1,
+        quoteId: quote.id,
+      },
+    })
+  ).id;
+});
 
 const codeOf = (p: Promise<unknown>) =>
   p.then(
@@ -28,11 +84,11 @@ describe('11 REQ-004 贡献奖励', () => {
     const va = await pricedVersion(prisma, a.id, 100);
     const vb = await pricedVersion(prisma, b.id, 120);
     const vf = await pricedVersion(prisma, b.id, 0);
-    const jobId = randomUUID();
+    const jobId = poolJobId;
     const items = [
-      { quoteItemId: randomUUID(), agentVersionId: va.versionId, serviceCredits: 100, jobId },
-      { quoteItemId: randomUUID(), agentVersionId: vb.versionId, serviceCredits: 120, jobId },
-      { quoteItemId: randomUUID(), agentVersionId: vf.versionId, serviceCredits: 0, jobId },
+      { quoteItemId: qid(), agentVersionId: va.versionId, serviceCredits: 100, jobId },
+      { quoteItemId: qid(), agentVersionId: vb.versionId, serviceCredits: 120, jobId },
+      { quoteItemId: qid(), agentVersionId: vf.versionId, serviceCredits: 0, jobId },
     ];
     const res = await rewards.grantRewards(prisma, items);
     expect(res).toHaveLength(2);
@@ -54,7 +110,7 @@ describe('11 REQ-004 贡献奖励', () => {
     // 奖励比例
     const half = await rewards.grantRewards(
       prisma,
-      [{ quoteItemId: randomUUID(), agentVersionId: va.versionId, serviceCredits: 99 }],
+      [{ quoteItemId: qid(), agentVersionId: va.versionId, serviceCredits: 99 }],
       { ratioBps: 5000 },
     );
     expect(half[0]!.ledger.rewardPoints).toBe(49);
@@ -64,7 +120,7 @@ describe('11 REQ-004 贡献奖励', () => {
   it('重复验收或重复结算事件只发放一次（含并发）；同一报价项参数不同被拒绝', async () => {
     const dev = await makeDeveloper(prisma);
     const v = await pricedVersion(prisma, dev.id, 80);
-    const item = { quoteItemId: randomUUID(), agentVersionId: v.versionId, serviceCredits: 80 };
+    const item = { quoteItemId: qid(), agentVersionId: v.versionId, serviceCredits: 80 };
     const workers = [0, 1, 2].map(() => createPrismaClient(process.env.DATABASE_URL_TEST!));
     try {
       const results = await Promise.all(workers.map((w) => rewards.grantRewards(w, [item])));
@@ -84,7 +140,7 @@ describe('11 REQ-004 贡献奖励', () => {
   it('争议改判：冲正流水撤销奖励（原流水保留），只冲正一次，余额正确', async () => {
     const dev = await makeDeveloper(prisma);
     const v = await pricedVersion(prisma, dev.id, 100);
-    const [q1, q2] = [randomUUID(), randomUUID()];
+    const [q1, q2] = [qid(), qid()];
     await rewards.grantRewards(prisma, [
       { quoteItemId: q1, agentVersionId: v.versionId, serviceCredits: 100 },
       { quoteItemId: q2, agentVersionId: v.versionId, serviceCredits: 100 },
@@ -135,7 +191,7 @@ describe('11 REQ-004 贡献奖励', () => {
     const dev = await makeDeveloper(prisma);
     const v = await pricedVersion(prisma, dev.id, 10);
     const [r] = await rewards.grantRewards(prisma, [
-      { quoteItemId: randomUUID(), agentVersionId: v.versionId, serviceCredits: 10 },
+      { quoteItemId: qid(), agentVersionId: v.versionId, serviceCredits: 10 },
     ]);
     expect(
       await codeOf(
@@ -170,7 +226,7 @@ describe('11 CR：奖励幂等与位宽', () => {
   it('大小写不同的同一报价项只发放一次（串行与并发）；数据库部分唯一索引兜底', async () => {
     const dev = await makeDeveloper(prisma);
     const v = await pricedVersion(prisma, dev.id, 40);
-    const q = randomUUID();
+    const q = qid();
     const forms = [q, q.toUpperCase(), q.replace(/[a-f]/g, (c) => c.toUpperCase())];
     const workers = forms.map(() => createPrismaClient(process.env.DATABASE_URL_TEST!));
     try {
@@ -213,14 +269,14 @@ describe('11 CR：奖励幂等与位宽', () => {
     const dev = await makeDeveloper(prisma);
     const v = await pricedVersion(prisma, dev.id, 10);
     const items = Array.from({ length: 6 }, () => ({
-      quoteItemId: randomUUID(),
+      quoteItemId: qid(),
       agentVersionId: v.versionId,
       serviceCredits: 10,
     }));
     const workers = [0, 1, 2, 3].map(() => createPrismaClient(process.env.DATABASE_URL_TEST!));
     try {
       for (let round = 0; round < 3; round += 1) {
-        const batch = items.map((i) => ({ ...i, quoteItemId: randomUUID() }));
+        const batch = items.map((i) => ({ ...i, quoteItemId: qid() }));
         const results = await Promise.all(
           workers.map((w, i) => rewards.grantRewards(w, i % 2 ? [...batch].reverse() : batch)),
         );
@@ -241,7 +297,7 @@ describe('11 CR：奖励幂等与位宽', () => {
     const workers = [0, 1, 2, 3].map(() => createPrismaClient(process.env.DATABASE_URL_TEST!));
     try {
       for (let round = 0; round < 5; round += 1) {
-        const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()].sort();
+        const [a, b, c] = [qid(), qid(), qid()].sort();
         const it = (q: string, version = v.versionId) => ({
           quoteItemId: q,
           agentVersionId: version,
@@ -250,7 +306,7 @@ describe('11 CR：奖励幂等与位宽', () => {
         const batches = [
           [it(a!), it(b!)],
           [it(b!)],
-          [it(c!), it(b!), it(randomUUID(), vo.versionId)],
+          [it(c!), it(b!), it(qid(), vo.versionId)],
           [it(a!), it(c!)],
         ];
         const results = await Promise.all(
@@ -271,7 +327,7 @@ describe('11 CR：奖励幂等与位宽', () => {
   it('CR2：旧格式（大写 UUID）业务键的发放仍可按报价项重放与冲正', async () => {
     const dev = await makeDeveloper(prisma);
     const v = await pricedVersion(prisma, dev.id, 30);
-    const q = randomUUID();
+    const q = qid();
     // 模拟规范化之前写入的流水：业务键为大写形式
     await prisma.developerRewardAccount.create({ data: { developerId: dev.id, balance: 30n } });
     await prisma.developerRewardLedger.create({
@@ -315,7 +371,7 @@ describe('11 CR：奖励幂等与位宽', () => {
       },
     });
     await rewards.grantRewards(prisma, [
-      { quoteItemId: randomUUID(), agentVersionId: v.versionId, serviceCredits: 100_000 },
+      { quoteItemId: qid(), agentVersionId: v.versionId, serviceCredits: 100_000 },
     ]);
     expect(await balanceOf(dev.id)).toBe(2_147_583_000);
     expect(await rewards.reconcileRewards(prisma)).toEqual([]);
@@ -327,7 +383,7 @@ describe('11 REQ-005 奖励对账（第一段）', () => {
     const dev = await makeDeveloper(prisma);
     const v = await pricedVersion(prisma, dev.id, 50);
     await rewards.grantRewards(prisma, [
-      { quoteItemId: randomUUID(), agentVersionId: v.versionId, serviceCredits: 50 },
+      { quoteItemId: qid(), agentVersionId: v.versionId, serviceCredits: 50 },
     ]);
     expect(await rewards.reconcileRewards(prisma)).toEqual([]);
     // 余额被直接改动（流水缺失）
