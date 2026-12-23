@@ -40,6 +40,7 @@ import { useSession } from '../../features/auth/session';
 import { useDashboardStats } from '../../features/dashboard/api';
 import {
   type DayRange,
+  fmtDay,
   isoRange,
   lastDays,
   linkQuery,
@@ -318,8 +319,11 @@ const queueColumns = [
   },
 ];
 
-function AdminPanel({ s }: { s: AdminStats }) {
+function AdminPanel({ s, range }: { s: AdminStats; range: DayRange }) {
   const a = s.availability;
+  // 明细在管理后台（18）：范围类数字带上同样的日期范围；可用率跳转健康总览；活动执行跨多个状态，没有对应的筛选，不跳转
+  // 失败调用/结果不明按 10 平台结果口径筛选，与卡片计数一致（CR 第二批 I-01）
+  const unknownLink = `/admin/unknown${linkQuery(range, { outcome: 'unknown' })}`;
   return (
     <Flex vertical gap={20}>
       <Row gutter={[12, 12]}>
@@ -337,6 +341,7 @@ function AdminPanel({ s }: { s: AdminStats }) {
             value={a.value === null ? null : Math.round(a.value * 1000) / 10}
             suffix="%"
             hint={`已发布服务中健康的占比（${a.healthy} / ${a.published}）`}
+            to="/admin/health"
             testId="card-availability"
           />
         </Col>
@@ -345,17 +350,29 @@ function AdminPanel({ s }: { s: AdminStats }) {
             title="范围内失败调用"
             value={s.outcomes.failed}
             hint="确定失败（含超时），10 调用口径"
+            to={`/admin/unknown${linkQuery(range, { outcome: 'failed' })}`}
             testId="card-failed"
           />
         </Col>
         <Col {...grid}>
-          <StatCard title="范围内结果不明" value={s.outcomes.unknown} testId="card-unknown" />
+          <StatCard
+            title="范围内结果不明"
+            value={s.outcomes.unknown}
+            to={unknownLink}
+            testId="card-unknown"
+          />
         </Col>
         <Col {...grid}>
           <StatCard
             title="积分一致性告警"
             value={s.reconcileAlerts}
             hint="范围内新增的结算与奖励对账差异"
+            to={`/admin/alerts?${new URLSearchParams({
+              kind: 'RECONCILE_DIFF',
+              includeAcked: 'true',
+              since: fmtDay(range[0]),
+              until: fmtDay(range[1]),
+            }).toString()}`}
             testId="card-alerts"
           />
         </Col>
@@ -438,7 +455,7 @@ export function Dashboard() {
           >
             {data.view === 'consumer' && <ConsumerPanel s={data} range={range} />}
             {data.view === 'developer' && <DeveloperPanel s={data} range={range} />}
-            {data.view === 'admin' && <AdminPanel s={data} />}
+            {data.view === 'admin' && <AdminPanel s={data} range={range} />}
           </div>
         </LinksEnabled.Provider>
       )}

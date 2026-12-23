@@ -400,3 +400,34 @@ export async function platformOutcomeCounts(
   const r = rows[0];
   return { failed: num(r?.failed) + num(r?.timed_out), unknown: num(r?.unknown) };
 }
+
+/**
+ * 18：与 platformOutcomeCounts 同一口径的调用明细（工作台卡片跳转的明细列表）：已外发、[from, to] 内创建，
+ * failed 含超时；按 (created_at, id) 倒序，after 为上一页最后一条（不含）。只返回 ID，调用方按 ID 读取详情。
+ */
+export async function platformOutcomeInvocationIds(
+  db: Db,
+  q: {
+    outcome: 'failed' | 'unknown';
+    from?: Date;
+    to?: Date;
+    after?: { createdAt: Date; id: string };
+    limit: number;
+  },
+): Promise<string[]> {
+  const cls = q.outcome === 'failed' ? ['failed', 'timed_out'] : ['unknown'];
+  const rows = await db.$queryRaw<{ id: string }[]>`
+    SELECT i.id::text AS id
+    ${DERIVED}
+    WHERE i.attempt_count > 0 AND x.cls = ANY(${cls}::text[])
+      ${q.from ? Prisma.sql`AND i.created_at >= ${q.from}` : Prisma.empty}
+      ${q.to ? Prisma.sql`AND i.created_at <= ${q.to}` : Prisma.empty}
+      ${
+        q.after
+          ? Prisma.sql`AND (i.created_at, i.id) < (${q.after.createdAt}, ${q.after.id}::uuid)`
+          : Prisma.empty
+      }
+    ORDER BY i.created_at DESC, i.id DESC
+    LIMIT ${q.limit}`;
+  return rows.map((r) => r.id);
+}

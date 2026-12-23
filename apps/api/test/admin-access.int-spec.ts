@@ -3,9 +3,10 @@ import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CSRF_HEADER } from '@agent-studio/contracts';
+import { FORBIDDEN_AUDIT_WINDOW_SEC } from '../src/admin/admin-action.js';
 import { type Ctx, setup } from './acceptance-fixtures.js';
 import { staff } from './admin-fixtures.js';
-import { createTestApp, prismaOf } from './helpers.js';
+import { createTestApp, prismaOf, redisOf } from './helpers.js';
 
 const MASTER = randomBytes(32).toString('base64');
 let app: INestApplication;
@@ -86,6 +87,99 @@ describe('18 REQ-001 权限矩阵', () => {
   });
 });
 
+/** 全部管理接口（方法、路径、允许的角色）：逐接口完整角色矩阵（CR A-01，第二批补齐） */
+const ALL: [method: 'get' | 'post', path: string, allowed: Role[]][] = [
+  ['get', '/admin/users', ['admin']],
+  ['get', '/admin/users/:id', ['admin']],
+  ['post', '/admin/users/:id/disable', ['admin']],
+  ['post', '/admin/users/:id/enable', ['admin']],
+  ['get', '/admin/agents/review-queue', ['admin', 'reviewer']],
+  ['get', '/admin/agents/:id', ['admin', 'reviewer']],
+  ['post', '/admin/agents/:id/approve', ['admin', 'reviewer']],
+  ['post', '/admin/agents/:id/reject', ['admin', 'reviewer']],
+  ['post', '/admin/agents/:id/disable', ['admin']],
+  ['post', '/admin/agents/:id/enable', ['admin']],
+  ['get', '/admin/developer-applications', ['admin', 'reviewer']],
+  ['post', '/admin/developer-applications/:id/review', ['admin', 'reviewer']],
+  ['post', '/admin/developer-applications/:id/revoke', ['admin']],
+  ['get', '/admin/runs', ['admin', 'operator']],
+  ['get', '/admin/runs/:id', ['admin', 'operator']],
+  ['post', '/admin/runs/:id/cancel', ['admin', 'operator']],
+  ['get', '/admin/invocations', ['admin', 'operator']],
+  ['post', '/admin/invocations/:id/reconcile', ['admin', 'operator']],
+  ['get', '/admin/health', ['admin', 'operator']],
+  ['get', '/admin/credits/ledger', ['admin']],
+  ['get', '/admin/rewards/ledger', ['admin']],
+  ['post', '/admin/credits/adjust', ['admin']],
+  ['post', '/admin/credits/reverse', ['admin']],
+  ['get', '/admin/credits/reconcile', ['admin']],
+  ['get', '/admin/manual-cases', ['admin']],
+  ['post', '/admin/manual-cases/:id/handle', ['admin']],
+  ['get', '/admin/review-reports', ['admin']],
+  ['post', '/admin/reviews/:id/hide', ['admin']],
+  ['post', '/admin/reviews/:id/restore', ['admin']],
+  ['get', '/admin/alerts', ['admin', 'operator']],
+  ['post', '/admin/alerts/ack', ['admin', 'operator']],
+  ['get', '/admin/audit-logs', ['admin']],
+];
+
+/** 应用实际注册的 /api/v1/admin 路由（Express 路由表），用于确认矩阵覆盖全部接口 */
+function registeredAdminRoutes(): string[] {
+  const router = (
+    app.getHttpAdapter().getInstance() as {
+      router: { stack: { route?: { path: string; methods: Record<string, boolean> } }[] };
+    }
+  ).router;
+  return router.stack
+    .flatMap((l) =>
+      l.route ? Object.keys(l.route.methods).map((m) => `${m} ${l.route!.path}`) : [],
+    )
+    .filter((r) => / \/api\/v1\/admin\//.test(r))
+    .map((r) => r.replace('/api/v1', ''))
+    .sort();
+}
+
+describe('18 REQ-001 逐接口完整角色矩阵（第二批）', () => {
+  it('矩阵覆盖应用注册的全部管理接口', () => {
+    expect(registeredAdminRoutes()).toEqual(ALL.map(([m, p]) => `${m} ${p}`).sort());
+  });
+
+  it('每个接口：无权限角色 403（不执行、不校验参数），有权限角色通过权限检查，未登录 401', async () => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    for (const [method, path, allowed] of ALL) {
+      const url = `/api/v1${path.replace(':id', id)}`;
+      for (const role of ['admin', 'reviewer', 'operator', 'user'] as Role[]) {
+        const req = s[role].agent[method](url);
+        if (method === 'post') req.set(CSRF_HEADER, s[role].csrf);
+        const res = await (method === 'post' ? req.send({}) : req);
+        // 通过权限检查后只能是成功或业务/校验错误（空请求体、占位 ID），不能是 5xx（CR 第二批 A-03）
+        const verdict =
+          res.status === 403
+            ? 'forbidden'
+            : res.status === 401
+              ? 'unauth'
+              : [200, 204, 400, 404, 409].includes(res.status)
+                ? 'passed'
+                : `unexpected ${res.status}`;
+        expect([method, path, role, verdict]).toEqual([
+          method,
+          path,
+          role,
+          allowed.includes(role) ? 'passed' : 'forbidden',
+        ]);
+      }
+      // 未登录：读接口 401；写接口没有 CSRF 令牌，会话或 CSRF 检查任一拒绝（401/403）
+      const anon = request(app.getHttpServer())[method](url);
+      const status = (await (method === 'post' ? anon.send({}) : anon)).status;
+      expect([method, path, method === 'post' ? [401, 403].includes(status) : status]).toEqual([
+        method,
+        path,
+        method === 'post' ? true : 401,
+      ]);
+    }
+  });
+});
+
 describe('18 REQ-001 理由与审计', () => {
   const auditOf = (action: string) =>
     db().auditLog.findMany({ where: { action }, orderBy: { createdAt: 'asc' } });
@@ -156,6 +250,53 @@ describe('18 REQ-001 理由与审计', () => {
     await s.operator.agent.get(`/api/v1/admin/users/${c.user.userId}`).expect(403);
     expect(await db().auditLog.count({ where: { action: 'admin.user.disable' } })).toBe(1);
     expect(await db().auditLog.count({ where: { action: 'admin.read.user.detail' } })).toBe(1);
+  });
+
+  it('越权审计窗口（定点复验建议 02）：键与 TTL、并发首次请求只写一条、窗口过期重新开窗', async () => {
+    const redis = redisOf(app);
+    const key = `admin:forbidden:${s.operator.userId}:user.disable`;
+    const attempt = () =>
+      s.operator
+        .post(`/api/v1/admin/users/${c.user.userId}/disable`)
+        .send({ reason: '越权尝试停用用户' });
+    const count = () => db().auditLog.count({ where: { action: 'admin.user.disable' } });
+
+    // 并发的首次越权：只有一个请求开窗并写审计，其余计数
+    const results = await Promise.all(Array.from({ length: 6 }, attempt));
+    expect(results.map((r) => r.status)).toEqual(Array(6).fill(403));
+    expect(await count()).toBe(1);
+    expect(await redis.get(key)).toBe('5');
+    const ttl = await redis.ttl(key);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(FORBIDDEN_AUDIT_WINDOW_SEC);
+
+    // 窗口内计数不延长窗口（INCR 保留原过期时间）
+    await redis.pexpire(key, 5_000);
+    await attempt().expect(403);
+    expect(await redis.get(key)).toBe('6');
+    expect(await redis.pttl(key)).toBeLessThanOrEqual(5_000);
+    expect(await count()).toBe(1);
+
+    // 窗口过期：下一次越权重新开窗并写第二条审计，计数从 0 开始、TTL 恢复为完整窗口
+    await redis.pexpire(key, 1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await redis.exists(key)).toBe(0);
+    await attempt().expect(403);
+    expect(await count()).toBe(2);
+    expect(await redis.get(key)).toBe('0');
+    expect(await redis.ttl(key)).toBeGreaterThan(FORBIDDEN_AUDIT_WINDOW_SEC - 5);
+
+    // 不同动作、不同操作者各自独立开窗
+    await s.operator
+      .post(`/api/v1/admin/users/${c.user.userId}/enable`)
+      .send({ reason: '越权尝试启用用户' })
+      .expect(403);
+    await s.reviewer
+      .post(`/api/v1/admin/users/${c.user.userId}/disable`)
+      .send({ reason: '越权尝试停用用户' })
+      .expect(403);
+    expect(await db().auditLog.count({ where: { action: 'admin.user.enable' } })).toBe(1);
+    expect(await count()).toBe(3);
   });
 
   it('CR I-04：审计只记白名单字段——请求中多余的正文、凭据字段（即使校验失败）不进入审计与审计查询', async () => {

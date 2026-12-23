@@ -36,6 +36,7 @@ const IMPLEMENTED = new Set([
   '/agents',
   '/jobs',
   '/workflows',
+  '/admin',
 ]);
 
 const DEVELOPER_ONLY: readonly Role[] = ['DEVELOPER'];
@@ -97,7 +98,6 @@ export const DEVELOPER_AGENT_ROUTES = {
 export const PLACEHOLDER_ROUTES: NavItem[] = [
   ...NAV_ITEMS.filter((item) => !IMPLEMENTED.has(item.path)),
   ...DEVELOPER_LINKS.filter((l) => !l.ready),
-  { path: '/admin/*', label: '管理后台', auth: true, roles: MANAGEMENT_ROLES },
 ];
 
 /** 13：任务（需要登录）。 */

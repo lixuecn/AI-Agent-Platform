@@ -59,3 +59,8 @@
   - 10 健康状态接入 `healthOf`；
   - 11 价格版本；
   - 18 审核界面。
+
+## 后续事项（来自其他目录）
+
+- [ ] **（缺陷，优先）开发者自主恢复与撤销开发者并发**：恢复（resume）在事务外检查开发者身份，与管理员撤销开发者资格同时发生时，服务可能被重新发布。修复：按 18 R2-I01 的锁顺序（先锁 `developer_profiles` 行，再锁 Agent 行）在同一事务内复核身份，补并发测试。来源：[18](../18-admin-console/task.md) 第一批 CR 第 3 轮。
+- [ ] **审核详情数据最小化**：`GET /admin/agents/:id`（registry.controller/registry.service 审核详情）仍返回完整草稿与历史版本快照；页面只展示主机等必要信息，可收敛为审核专用 DTO。来源：[18](../18-admin-console/task.md) 第二批 CR 第 2 轮。

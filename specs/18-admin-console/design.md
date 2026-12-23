@@ -65,11 +65,11 @@
   - 涉及文件：`apps/api/src/admin/admin-ops.service.ts`（新增）；迁移 `alert_acks`；`acceptance.service.ts`（handlerNote）；`JobsService.cancel` 增加 `{admin}`，Jobs/Rewards 模块导出服务。
   - 验证方式：`admin-ops.int-spec.ts`。
   - 完成证据：CR 第 1～3 轮及 R3-S01 定点复验通过（2026-12-22，见 task.md CR 记录）；最终验证：`pnpm typecheck` 17/17、`pnpm lint` 通过、`pnpm test` 全部通过（API 375/375、worker 139/139）、`pnpm test:e2e` 50/50。 专项：`admin-ops.int-spec.ts` 8/8、web `acceptance-panel.spec.tsx` 17/17；API 全量 368/368。
-- [ ] DES-005 管理端页面（关联全部，第二批）
+- [x] DES-005 管理端页面（关联全部，第二批）
   - 实现方案：`/admin` 布局按角色显示菜单：用户、开发者审核、Agent 审核、执行查询、未知结果、健康、积分、人工处理、举报、告警、审计；所有写操作弹窗必填理由。17 管理员卡片补跳转。
   - 涉及文件：`apps/web/src/pages/admin/*`（新增）。
   - 验证方式：`e2e/admin.spec.ts`（审核通过开发者与 Agent、核对未知结果、积分调整）。
-  - 完成证据：第二批，未开始。
+  - 完成证据：`pnpm typecheck` 17/17、`pnpm lint` 通过；`pnpm test` 全部通过（API 379/379、worker 141/141、web 100/100、其余包全过）；`pnpm test:e2e` 52/52（含 `e2e/admin.spec.ts` 2 例）；Codex 第二批第 4 轮定点复验通过（2026-12-23）；第二批各轮 CR 记录见 task.md。
 
 ## 跨目录影响
 
@@ -85,7 +85,14 @@
 - 03（CR S-04）：管理员调整业务键不得使用系统流水前缀；冲正重放校验已有流水确为对应冲正。
 - 02（CR I-02）：RolesGuard 对管理接口的越权请求写审计。
 - 07（CR I-05）：发布审核复核开发者身份；解除禁用时开发者失效则恢复为暂停。
-- 17：管理员卡片跳转到 18 页面（第二批）。
+- 17：管理员卡片跳转到 18 页面（第二批）：可用率、失败调用、结果不明、积分一致性告警四张卡片可跳转；活动执行不跳转（跨多个状态，管理后台没有对应筛选）。
+- 18 接口（第二批，只增）：`GET /admin/invocations` 增加 `from`/`to`，按调用创建时间筛选（与 10 平台结果计数同一时间口径）。
+- 14 E2E 桩服务（第二批）：新增 `drop` 应答（收到请求后断开连接），用于构造真实的结果不明调用。
+- 10（第二批 CR I-01）：新增 `platformOutcomeInvocationIds`，与 `platformOutcomeCounts` 共用同一派生 SQL，供管理后台按工作台口径列出失败/结果不明调用。
+- 18 接口（第二批 CR，只增）：`GET /admin/invocations` 增加 `outcome=failed|unknown`（与 `status` 互斥）；`GET /admin/alerts` 增加 `until`（只作用于有时间窗的类别）。
+- 07（第二批 CR I-03）：审核详情 `reviewExtras` 增加 `developer`（名称、状态）与 `ownership`（主机、归属状态）。
+- 18 接口（第二批第 2 轮，只增）：`GET /admin/invocations` 增加 `id`（与 `outcome` 互斥），供页面跟踪异步核对生效。
+- 14（第二批回归）：事件流心跳在会话关联用户缺失时按会话失效关闭，心跳定时器捕获异常。
 
 ## 待确认项
 

@@ -242,6 +242,10 @@ export class RegistryService {
       select: {
         draft: true,
         draftRevision: true,
+        developerId: true,
+        developer: {
+          select: { developerProfile: { select: { displayName: true, status: true } } },
+        },
         currentVersion: { select: { version: true, snapshot: true } },
       },
     });
@@ -255,8 +259,16 @@ export class RegistryService {
           .filter((k) => stableJson(before[k]) !== stableJson(draft[k]))
           .sort()
       : null;
-    const test = await this.prerequisites.latestInterfaceTest(id, hostnameOf(draft.executeUrl));
+    const host = hostnameOf(draft.executeUrl);
+    const test = await this.prerequisites.latestInterfaceTest(id, host);
+    const profile = row.developer.developerProfile;
     return {
+      developer: {
+        id: row.developerId,
+        displayName: profile?.displayName ?? null,
+        status: profile?.status ?? null,
+      },
+      ownership: { host, state: host ? await this.prerequisites.ownership(id, host) : 'NONE' },
       reviewDiff: { baseVersion: base?.version ?? null, changedFields },
       latestTest: test
         ? {

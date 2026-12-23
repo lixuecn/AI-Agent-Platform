@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import {
   ADMIN_ALERT_DAYS,
+  ADMIN_ALERT_LIMIT,
   ADMIN_ALERT_KINDS,
   type AdminAlert,
   type AdminAlertKind,
@@ -27,7 +28,7 @@ import { afterCursor, decodeCursor, pageOf } from './cursor.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** 每类告警最多返回的条数 */
-const ALERT_LIMIT = 100;
+const ALERT_LIMIT = ADMIN_ALERT_LIMIT;
 
 const ALERT_TITLES: Record<AdminAlertKind, string> = {
   RUN_FAILED: '执行失败',
@@ -43,12 +44,17 @@ const ALERT_TITLES: Record<AdminAlertKind, string> = {
  * 结果不明的 Run、投递失败的 Outbox、离线服务不限时间窗（处理前一直需要关注）；
  * 凭据鉴权失败按用户确认的口径：服务方对平台请求返回 401/403 的尝试，按服务聚合。
  */
-const ALERT_SOURCES: Record<AdminAlertKind, (since: Date) => Prisma.Sql> = {
-  RUN_FAILED: (since) => Prisma.sql`
+/** 有时间窗类别的终点条件（until 未给时不限） */
+const untilSql = (col: Prisma.Sql, until?: Date) =>
+  until ? Prisma.sql`AND ${col} <= ${until}` : Prisma.empty;
+
+const ALERT_SOURCES: Record<AdminAlertKind, (since: Date, until?: Date) => Prisma.Sql> = {
+  RUN_FAILED: (since, until) => Prisma.sql`
     SELECT COALESCE(error_code, 'UNKNOWN_ERROR') AS key, max(finished_at) AS last_at,
            count(*)::int AS n, COALESCE(error_code, '未记录错误码') AS label,
            jsonb_build_object('errorCode', error_code, 'since', ${since.toISOString()}::text) AS detail
     FROM runs WHERE status = 'FAILED' AND finished_at >= ${since}
+      ${untilSql(Prisma.sql`finished_at`, until)}
     GROUP BY error_code`,
   UNKNOWN_OUTCOME: () => Prisma.sql`
     SELECT r.id::text AS key, r.updated_at AS last_at, 1 AS n, j.title AS label,
@@ -59,7 +65,7 @@ const ALERT_SOURCES: Record<AdminAlertKind, (since: Date) => Prisma.Sql> = {
     SELECT id::text AS key, next_attempt_at AS last_at, attempts AS n, topic AS label,
            jsonb_build_object('topic', topic, 'attempts', attempts, 'lastError', last_error) AS detail
     FROM outbox_events WHERE status = 'FAILED'`,
-  CREDENTIAL_REJECTED: (since) => Prisma.sql`
+  CREDENTIAL_REJECTED: (since, until) => Prisma.sql`
     SELECT i.agent_id::text AS key, max(t.started_at) AS last_at, count(*)::int AS n,
            a.name AS label,
            jsonb_build_object('agentId', i.agent_id, 'statusCodes', array_agg(DISTINCT t.status_code),
@@ -68,15 +74,16 @@ const ALERT_SOURCES: Record<AdminAlertKind, (since: Date) => Prisma.Sql> = {
       JOIN agent_invocations i ON i.id = t.invocation_id
       JOIN agents a ON a.id = i.agent_id
     WHERE t.status_code IN (401, 403) AND t.started_at >= ${since}
+      ${untilSql(Prisma.sql`t.started_at`, until)}
     GROUP BY i.agent_id, a.name`,
   AGENT_OFFLINE: () => Prisma.sql`
     SELECT h.agent_id::text AS key, h.changed_at AS last_at, 1 AS n, a.name AS label,
            jsonb_build_object('agentId', h.agent_id, 'reason', h.reason) AS detail
     FROM agent_health_states h JOIN agents a ON a.id = h.agent_id
     WHERE h.status = 'OFFLINE' AND a.current_version_id IS NOT NULL`,
-  RECONCILE_DIFF: (since) => Prisma.sql`
+  RECONCILE_DIFF: (since, until) => Prisma.sql`
     SELECT business_key AS key, created_at AS last_at, 1 AS n, kind AS label, detail
-    FROM reconcile_alerts WHERE created_at >= ${since}`,
+    FROM reconcile_alerts WHERE created_at >= ${since} ${untilSql(Prisma.sql`created_at`, until)}`,
 };
 const REPORT_LIMIT = 100;
 
@@ -326,17 +333,21 @@ export class AdminOpsService implements OnModuleDestroy {
 
   /**
    * 告警列表。每类告警在数据库里先排除已确认（确认之后没有新发生）的条目再取前 ALERT_LIMIT 条，
-   * 积压的已确认告警不会挤掉未处理的（CR I-06）。有时间窗的类别按 since（默认近 7 天）。
+   * 积压的已确认告警不会挤掉未处理的（CR I-06）。有时间窗的类别按 [since（默认近 7 天）, until]。
    */
   async alerts(q: {
     kind?: AdminAlertKind;
     includeAcked: boolean;
     since?: string;
+    until?: string;
   }): Promise<AdminAlert[]> {
     const since = q.since ? new Date(q.since) : new Date(Date.now() - ADMIN_ALERT_DAYS * DAY_MS);
+    const until = q.until ? new Date(q.until) : undefined;
     const kinds = q.kind ? [q.kind] : ADMIN_ALERT_KINDS;
     const lists = await Promise.all(
-      kinds.map((kind) => this.alertSource(kind, ALERT_SOURCES[kind](since), q.includeAcked)),
+      kinds.map((kind) =>
+        this.alertSource(kind, ALERT_SOURCES[kind](since, until), q.includeAcked),
+      ),
     );
     return lists.flat().sort((x, y) => Date.parse(y.lastAt) - Date.parse(x.lastAt));
   }

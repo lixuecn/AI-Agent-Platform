@@ -31,6 +31,11 @@ describe('18 REQ-003 Agent 审核详情', () => {
     await dev.post(`/api/v1/developer/agents/${id}/publish`).send({ draftRevision: 1 }).expect(200);
     const res = await s.reviewer.agent.get(`/api/v1/admin/agents/${id}`).expect(200);
     expect(res.body.reviewDiff).toEqual({ baseVersion: null, changedFields: null });
+    // 第二批 CR I-03：审核资料含开发者身份与归属验证结果
+    expect(res.body.developer).toMatchObject({ status: 'APPROVED' });
+    expect(typeof res.body.developer.id).toBe('string');
+    expect(res.body.developer.displayName).toEqual(expect.any(String));
+    expect(res.body.ownership).toEqual({ host: 'agent.example.com', state: 'VERIFIED' });
     expect(res.body.latestTest).toMatchObject({ passed: true, draftRevision: 1, current: true });
     // 敏感读取审计
     expect(

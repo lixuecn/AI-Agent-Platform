@@ -67,3 +67,6 @@
   - 修复后本机全量验证（2026-12-21）：`pnpm typecheck`、`pnpm lint` 通过；`pnpm test` 全部通过（api 260、worker 47、database 129、service-governance 22、agent-gateway 95、tools 136、contracts 71、web 44、agent-runtime 13+8 skipped）；`pnpm test:e2e` 41 passed；`pnpm test:provider` 46 passed。
   - 状态：用户决定以 R4-03 为已知遗留勾选完成（2026-12-21）。第 4 轮修复未再经 Codex 复验，证据为本机全量测试。
 
+## 后续事项（来自其他目录）
+
+- [ ] **取消后迟到结果文本的口径**（与 [16](../16-acceptance-reviews/task.md) 共同确定）：取消后收到的结果节点记 CANCELLED（`RESULT_AFTER_CANCEL`），但 outputText 仍保存并在执行面板展示——用户是否可读、是否构成收费边界需要明确。来源：[18](../18-admin-console/task.md) 第一批 CR 第 2 轮。

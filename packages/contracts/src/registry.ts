@@ -812,6 +812,10 @@ export interface AgentReviewExtras {
   reviewDiff: { baseVersion: number | null; changedFields: string[] | null };
   /** 最近一次契约测试（09）；current：针对当前草稿版本且所用凭据仍是当前凭据 */
   latestTest: { passed: boolean; at: string; draftRevision: number; current: boolean } | null;
+  /** 18 第二批 CR I-03：提交服务的开发者身份 */
+  developer: { id: string; displayName: string | null; status: string | null };
+  /** 草稿执行地址主机的归属验证状态（08）；主机无效时 host 为 null */
+  ownership: { host: string | null; state: 'VERIFIED' | 'EXPIRED' | 'NONE' };
 }
 
 export interface AgentDetailView extends AgentSummaryView {

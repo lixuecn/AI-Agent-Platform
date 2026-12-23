@@ -214,10 +214,12 @@ export class RunStreamService {
           select: { expiresAt: true, user: { select: { id: true, status: true } } },
         })
         .catch(() => undefined);
+      // 用户行在会话与关联读取之间被删除时，关联为 null：同样按会话失效关闭（18 回归发现）
       if (
         s === null ||
         (s &&
-          (s.expiresAt.getTime() <= Date.now() ||
+          (!s.user ||
+            s.expiresAt.getTime() <= Date.now() ||
             s.user.status !== 'ACTIVE' ||
             s.user.id !== userId))
       )
@@ -231,7 +233,13 @@ export class RunStreamService {
 
     unsubscribe = this.hub.subscribe(runId, pump);
     timers.push(
-      setInterval(() => void heartbeat(), this.heartbeatMs),
+      setInterval(
+        () =>
+          void heartbeat().catch((e: unknown) =>
+            this.logger.warn(`run stream heartbeat failed: ${(e as Error).message}`),
+          ),
+        this.heartbeatMs,
+      ),
       setInterval(pump, this.fallbackPollMs),
     );
     pump();

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router-dom';
 import { RequireAuth, RequireRole } from './features/auth/guards';
 import { AppLayout } from './layouts/AppLayout';
+import { MANAGEMENT_ROLES } from '@agent-studio/contracts';
 import {
   DEVELOPER_AGENT_ROUTES,
   JOB_ROUTES,
@@ -11,6 +12,19 @@ import {
   PLACEHOLDER_ROUTES,
   WORKFLOW_ROUTES,
 } from './navigation';
+import { ADMIN_SECTIONS, sectionRoles } from './features/admin/sections';
+import { AdminAgents } from './pages/admin/Agents';
+import { AdminAlerts } from './pages/admin/Alerts';
+import { AdminAudit } from './pages/admin/Audit';
+import { AdminCredits } from './pages/admin/Credits';
+import { AdminDevelopers } from './pages/admin/Developers';
+import { AdminHealth } from './pages/admin/Health';
+import { AdminIndex, AdminLayout } from './pages/admin/AdminLayout';
+import { AdminManual } from './pages/admin/Manual';
+import { AdminReports } from './pages/admin/Reports';
+import { AdminRuns } from './pages/admin/Runs';
+import { AdminUnknown } from './pages/admin/Unknown';
+import { AdminUsers } from './pages/admin/Users';
 import { AgentList } from './pages/developer/agents/AgentList';
 import { AgentMonitor } from './pages/developer/agents/AgentMonitor';
 import { AgentSettings } from './pages/developer/agents/AgentSettings';
@@ -36,6 +50,21 @@ import { Market } from './pages/market/Market';
 import { NotFound } from './pages/NotFound';
 import { Profile } from './pages/Profile';
 import { Workflows } from './pages/workflows/Workflows';
+
+/** 18：管理后台分区页面（路径与权限见 ADMIN_SECTIONS） */
+const ADMIN_PAGES: Record<string, ReactNode> = {
+  users: <AdminUsers />,
+  developers: <AdminDevelopers />,
+  agents: <AdminAgents />,
+  runs: <AdminRuns />,
+  unknown: <AdminUnknown />,
+  health: <AdminHealth />,
+  credits: <AdminCredits />,
+  manual: <AdminManual />,
+  reports: <AdminReports />,
+  alerts: <AdminAlerts />,
+  audit: <AdminAudit />,
+};
 
 function guard(item: Pick<NavItem, 'auth' | 'roles'>, element: ReactNode): ReactNode {
   if (item.roles) return <RequireRole roles={item.roles}>{element}</RequireRole>;
@@ -72,6 +101,17 @@ export const routes: RouteObject[] = [
         { path: DEVELOPER_AGENT_ROUTES.invocations, page: <Invocations /> },
         { path: DEVELOPER_AGENT_ROUTES.rewards, page: <Rewards /> },
       ].map((r) => ({ path: r.path, element: guard({ roles: ['DEVELOPER'] }, r.page) })),
+      {
+        path: '/admin',
+        element: guard({ roles: MANAGEMENT_ROLES }, <AdminLayout />),
+        children: [
+          { index: true, element: <AdminIndex /> },
+          ...ADMIN_SECTIONS.map((s) => ({
+            path: s.path,
+            element: guard({ roles: sectionRoles(s) }, ADMIN_PAGES[s.path]),
+          })),
+        ],
+      },
       ...LEGACY_REDIRECTS.map((r) => ({ path: r.path, element: <Navigate to={r.to} replace /> })),
       ...PLACEHOLDER_ROUTES.map((r) => ({
         path: r.path,

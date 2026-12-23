@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
   type AdminHealthRow,
+  type AdminInvocationOutcome,
   type AdminInvocationView,
   type AdminNodeView,
   type AdminReconciliationView,
@@ -14,7 +15,11 @@ import {
   runChannel,
 } from '@agent-studio/contracts';
 import { type Prisma, reconciliations } from '@agent-studio/database';
-import { leaseOccupancies, metricsSummary } from '@agent-studio/service-governance';
+import {
+  leaseOccupancies,
+  metricsSummary,
+  platformOutcomeInvocationIds,
+} from '@agent-studio/service-governance';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { AppException } from '../common/errors/app-exception.js';
@@ -200,12 +205,41 @@ export class AdminRunsService {
 
   async invocations(q: {
     status?: 'UNKNOWN' | 'FAILED' | 'SUCCEEDED';
+    outcome?: AdminInvocationOutcome;
+    from?: string;
+    to?: string;
+    id?: string;
     cursor?: string;
     limit: number;
   }): Promise<CursorPage<AdminInvocationView>> {
     const cursor = decodeCursor(q.cursor);
+    if (q.outcome) {
+      // 与工作台计数同一分类（CR 第二批 I-01）：分类在 10 的派生 SQL 中完成，这里按 ID 读取详情并保持顺序
+      const ids = await platformOutcomeInvocationIds(this.prisma.client, {
+        outcome: q.outcome,
+        from: q.from ? new Date(q.from) : undefined,
+        to: q.to ? new Date(q.to) : undefined,
+        after: cursor ? { createdAt: new Date(cursor.t), id: cursor.id } : undefined,
+        limit: q.limit + 1,
+      });
+      const found = await this.prisma.client.agentInvocation.findMany({
+        where: { id: { in: ids } },
+        include: INVOCATION_INCLUDE,
+      });
+      const byId = new Map(found.map((r) => [r.id, r]));
+      const rows = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+      return pageOf(rows, q.limit, toInvocationView);
+    }
     const and: Prisma.AgentInvocationWhereInput[] = [];
+    if (q.id) and.push({ id: q.id });
     if (q.status) and.push({ status: q.status });
+    if (q.from || q.to)
+      and.push({
+        createdAt: {
+          ...(q.from ? { gte: new Date(q.from) } : {}),
+          ...(q.to ? { lte: new Date(q.to) } : {}),
+        },
+      });
     if (cursor) and.push(afterCursor(cursor));
     const rows = await this.prisma.client.agentInvocation.findMany({
       where: { AND: and },

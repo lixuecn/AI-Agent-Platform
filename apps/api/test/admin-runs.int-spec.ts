@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { balance, type Ctx, finish, orderAgent, publish, setup } from './acceptance-fixtures.js';
 import { makeUnknown, staff } from './admin-fixtures.js';
 import { AuditService } from '../src/audit/audit.service.js';
+import { platformOutcomeCounts } from '@agent-studio/service-governance';
 import { createTestApp, prismaOf } from './helpers.js';
 
 const MASTER = randomBytes(32).toString('base64');
@@ -100,6 +101,39 @@ describe('18 REQ-004 执行查询', () => {
     expect((await s.admin.agent.get('/api/v1/admin/invocations?status=FAILED')).body.items).toEqual(
       [],
     );
+    // 按创建时间筛选（第二批：17 工作台卡片跳转带日期范围）
+    const range = (from: number, to: number) =>
+      `from=${encodeURIComponent(new Date(Date.now() + from).toISOString())}&to=${encodeURIComponent(
+        new Date(Date.now() + to).toISOString(),
+      )}`;
+    const inRange = await s.admin.agent
+      .get(`/api/v1/admin/invocations?status=UNKNOWN&${range(-3_600_000, 60_000)}`)
+      .expect(200);
+    expect(inRange.body.items.map((i: { id: string }) => i.id)).toEqual([invId]);
+    const before = await s.admin.agent
+      .get(`/api/v1/admin/invocations?${range(-7_200_000, -3_600_000)}`)
+      .expect(200);
+    expect(before.body.items).toEqual([]);
+    expect((await s.admin.agent.get('/api/v1/admin/invocations?from=yesterday')).status).toBe(400);
+    // 指定调用（R2-I01：页面跟踪核对生效）：同状态的两条调用按 ID 各自只返回本条；与 outcome 互斥（R3-A01）
+    const { runId: runId2 } = await orderAgent(c, agentId, 50);
+    const invId2 = await makeUnknown(app, runId2);
+    for (const id of [invId, invId2]) {
+      const one = await s.admin.agent.get(`/api/v1/admin/invocations?id=${id}`).expect(200);
+      expect(one.body.items.map((i: { id: string }) => i.id)).toEqual([id]);
+    }
+    const missing = await s.admin.agent
+      .get('/api/v1/admin/invocations?id=00000000-0000-4000-8000-000000000000')
+      .expect(200);
+    expect(missing.body.items).toEqual([]);
+    const other = await s.admin.agent
+      .get(`/api/v1/admin/invocations?id=${invId}&status=FAILED`)
+      .expect(200);
+    expect(other.body.items).toEqual([]);
+    expect(
+      (await s.admin.agent.get(`/api/v1/admin/invocations?id=${invId}&outcome=unknown`)).status,
+    ).toBe(400);
+    expect((await s.admin.agent.get('/api/v1/admin/invocations?id=nope')).status).toBe(400);
   });
 });
 
@@ -282,5 +316,86 @@ describe('18 REQ-004.02 未知结果核对（接口）', () => {
     expect((await db().run.findUniqueOrThrow({ where: { id: other.runId } })).status).toBe(
       'FAILED',
     );
+  });
+});
+
+describe('18 第二批 CR I-01 调用列表按平台结果口径（与工作台计数一致）', () => {
+  const reconcileFailed = (invId: string) =>
+    s.admin
+      .post(`/api/v1/admin/invocations/${invId}/reconcile`)
+      .send({ resolution: 'failed', evidence: '服务方确认未执行', reason: REASON })
+      .expect(200);
+  const ids = (body: { items: { id: string }[] }) => body.items.map((i) => i.id);
+
+  it('取消后核对失败、零尝试不计；超时计入失败；与 platformOutcomeCounts 一致；时间两端精确包含', async () => {
+    const agentId = await publish(c, 10);
+    const mk = async (o: Parameters<typeof makeUnknown>[2] = {}) =>
+      makeUnknown(app, (await orderAgent(c, agentId, 50)).runId, o);
+    const unknown = await mk();
+    const cancelled = await mk({ cancelRequested: true });
+    await reconcileFailed(cancelled);
+    const failed = await mk();
+    await reconcileFailed(failed);
+    const zero = await mk();
+    await reconcileFailed(zero);
+    await db().agentInvocation.update({ where: { id: zero }, data: { attemptCount: 0 } });
+    const timedOut = await mk();
+    await reconcileFailed(timedOut);
+    await db().agentInvocation.update({
+      where: { id: timedOut },
+      data: { errorCode: 'AGENT_TIMEOUT' },
+    });
+    // 固定创建时间，便于断言顺序与时间端点
+    const T = new Date(Date.now() - 600_000);
+    const at = (ms: number) => new Date(T.getTime() + ms);
+    for (const [id, ms] of [
+      [unknown, 0],
+      [cancelled, 1000],
+      [failed, 2000],
+      [zero, 3000],
+      [timedOut, 4000],
+    ] as const)
+      await db().agentInvocation.update({ where: { id }, data: { createdAt: at(ms) } });
+
+    const get = async (q: string) =>
+      (await s.operator.agent.get(`/api/v1/admin/invocations?${q}`).expect(200)).body;
+    const iso = (d: Date) => encodeURIComponent(d.toISOString());
+    const range = `from=${iso(T)}&to=${iso(at(4000))}`;
+
+    expect(ids(await get(`outcome=failed&${range}`))).toEqual([timedOut, failed]);
+    expect(ids(await get(`outcome=unknown&${range}`))).toEqual([unknown]);
+    // 原状态筛选语义不变：取消后核对失败与零尝试仍是 FAILED
+    expect(ids(await get(`status=FAILED&${range}`)).sort()).toEqual(
+      [cancelled, failed, zero, timedOut].sort(),
+    );
+    const counts = await platformOutcomeCounts(db(), T, at(4000));
+    expect(counts).toEqual({ failed: 2, unknown: 1 });
+
+    // 时间端点：from / to 等于创建时间时包含，相差 1 毫秒时不包含（outcome 与 status 两条路径）
+    for (const filter of ['outcome=failed', 'status=FAILED']) {
+      expect(ids(await get(`${filter}&from=${iso(at(4000))}&to=${iso(at(4000))}`))).toEqual([
+        timedOut,
+      ]);
+      expect(ids(await get(`${filter}&from=${iso(at(4001))}`))).toEqual([]);
+      expect(ids(await get(`${filter}&from=${iso(at(2000))}&to=${iso(at(3999))}`))).not.toContain(
+        timedOut,
+      );
+    }
+    // 跨时区写法表示同一时刻
+    const plus8 = new Date(at(4000).getTime() + 8 * 3_600_000).toISOString().replace('Z', '+08:00');
+    expect(
+      ids(await get(`outcome=failed&from=${encodeURIComponent(plus8)}&to=${iso(at(4000))}`)),
+    ).toEqual([timedOut]);
+
+    // 游标分页（outcome 路径）
+    const p1 = await get(`outcome=failed&${range}&limit=1`);
+    expect(ids(p1)).toEqual([timedOut]);
+    const p2 = await get(`outcome=failed&${range}&limit=1&cursor=${p1.nextCursor}`);
+    expect([ids(p2), p2.nextCursor]).toEqual([[failed], null]);
+
+    // 与 status 二选一
+    expect(
+      (await s.operator.agent.get('/api/v1/admin/invocations?outcome=failed&status=FAILED')).status,
+    ).toBe(400);
   });
 });

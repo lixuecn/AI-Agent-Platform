@@ -141,9 +141,34 @@ export interface AdminRunDetail extends AdminRunSummary {
   events: { seq: number; type: string; at: string; summary: string | null }[];
 }
 
+/** 平台结果口径（10）：确定失败（含超时）、结果不明 */
+export const ADMIN_INVOCATION_OUTCOMES = ['failed', 'unknown'] as const;
+export type AdminInvocationOutcome = (typeof ADMIN_INVOCATION_OUTCOMES)[number];
+
 export const adminInvocationQuerySchema = z
-  .object({ status: z.enum(['UNKNOWN', 'FAILED', 'SUCCEEDED']).optional(), ...cursorPage })
-  .strict();
+  .object({
+    status: z.enum(['UNKNOWN', 'FAILED', 'SUCCEEDED']).optional(),
+    /**
+     * 按 10 平台结果口径筛选（与 17 工作台“范围内失败调用 / 结果不明”计数一致）：只含已外发的调用，
+     * 取消后完成的不计，failed 含超时。与 status 二选一
+     */
+    outcome: z.enum(ADMIN_INVOCATION_OUTCOMES).optional(),
+    /** 按调用创建时间筛选（17 工作台卡片跳转带日期范围） */
+    from: isoTime.optional(),
+    to: isoTime.optional(),
+    /** 指定调用（页面跟踪已提交核对的生效情况，与当前列表筛选无关；CR 第二批 R2-I01） */
+    id: z.uuid().optional(),
+    ...cursorPage,
+  })
+  .strict()
+  .refine((q) => !(q.status && q.outcome), {
+    path: ['outcome'],
+    message: '状态与结果口径不能同时筛选',
+  })
+  .refine((q) => !(q.id && q.outcome), {
+    path: ['id'],
+    message: '指定调用时不能按结果口径筛选',
+  });
 
 export const RECONCILE_RESOLUTIONS = ['succeeded', 'failed'] as const;
 export type ReconcileResolution = (typeof RECONCILE_RESOLUTIONS)[number];
@@ -291,8 +316,12 @@ export const adminAlertQuerySchema = z
       .transform((v) => v === 'true'),
     /** 有时间窗的类别（执行失败、凭据鉴权失败、对账差异）的起点，默认近 7 天 */
     since: isoTime.optional(),
+    /** 有时间窗的类别的终点（17 工作台“积分一致性告警”卡片跳转带范围终点）；当前状态类不受影响 */
+    until: isoTime.optional(),
   })
   .strict();
+/** 每类告警单次最多返回的条数（超出时只显示最近的） */
+export const ADMIN_ALERT_LIMIT = 100;
 export interface AdminAlert {
   kind: AdminAlertKind;
   /** 同类告警内的唯一键（错误码、Run ID、Outbox ID、Agent ID、告警 ID） */

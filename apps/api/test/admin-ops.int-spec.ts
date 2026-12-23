@@ -433,6 +433,22 @@ describe('18 REQ-008 告警与审计', () => {
     expect(await get('kind=RUN_FAILED')).toHaveLength(1);
     const since = new Date(Date.now() - 86_400_000).toISOString();
     expect(await get(`kind=RUN_FAILED&since=${encodeURIComponent(since)}`)).toHaveLength(0);
+
+    // 第二批 CR I-02：until 限定终点（与工作台卡片范围一致）
+    const daysAgo = (d: number) =>
+      encodeURIComponent(new Date(Date.now() - d * 86_400_000).toISOString());
+    expect(await get(`kind=RUN_FAILED&since=${daysAgo(4)}&until=${daysAgo(2)}`)).toHaveLength(1);
+    expect(await get(`kind=RUN_FAILED&since=${daysAgo(4)}&until=${daysAgo(3.5)}`)).toHaveLength(0);
+    // 当前状态类不受终点影响
+    expect((await get(`kind=OUTBOX_FAILED&until=${daysAgo(30)}`)).map((a) => a.key)).toEqual([
+      oldest.id,
+    ]);
+
+    // 第二批定口径：since 只作用于有时间窗的类别；当前状态类（投递失败等）不受影响，问题未解除就一直显示
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+    expect(
+      (await get(`kind=OUTBOX_FAILED&since=${encodeURIComponent(future)}`)).map((a) => a.key),
+    ).toEqual([oldest.id]);
   });
 
   it('审计查询：按操作者、动作前缀、资源筛选，游标分页', async () => {

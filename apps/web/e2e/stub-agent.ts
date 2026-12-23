@@ -20,6 +20,8 @@ export interface Reply {
   text: string;
   artifacts: Record<string, unknown>[];
   fail?: { code: string; message: string };
+  /** 收到请求后直接断开连接（请求已发出、没有响应：平台判为结果不明，18 E2E） */
+  drop?: boolean;
 }
 
 export interface StubAgent {
@@ -50,6 +52,10 @@ export async function startStubAgent(): Promise<StubAgent> {
       req.on('end', () => {
         const body = JSON.parse(raw) as { invocationId: string };
         const r = reply;
+        if (r.drop) {
+          req.socket.destroy();
+          return;
+        }
         setTimeout(() => {
           // 同步失败按协议用 4xx 返回失败结构（PRD §8.7）
           res.writeHead(r.fail ? 422 : 200, { 'content-type': 'application/json' });

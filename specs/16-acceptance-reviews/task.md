@@ -41,3 +41,7 @@
 - Codex CR 共 5 轮（第 3 轮起经用户授权）：第 1 轮 13 项、第 2 轮 6 项、第 3 轮 4 项、第 4 轮 4 项均已修复；第 5 轮通过（0 严重、0 一般），唯一建议 R5-S01（慢请求测试不能证明详情由同步刷新发起）已修复：测试关闭挂载自动请求，删除详情刷新时该用例失败。详见 design.md “CR 记录”。
 - 最终验证（2026-12-22）：`pnpm typecheck` 17/17、`pnpm lint` 17/17；`pnpm test` 全部通过（contracts 71、database 129、workflow-engine 20、agent-runtime 13 + 8 跳过、web 64、tools 136、agent-gateway 96、service-governance 22、worker 115、api 326）；`pnpm test:e2e` 49 通过（第 4 轮修复后，此后只改了测试）；`pnpm test:provider` 46/46（第 2 轮，示例服务未改动）。
 - 已知遗留：前端时序问题以组件测试模拟请求先后，未做真实浏览器慢网测试；人工处理只有服务接口，管理界面在 18。
+
+## 后续事项（来自其他目录）
+
+- [ ] **取消后迟到结果文本的口径**（与 [13](../13-job-dispatch/task.md) 共同确定）：取消后收到的结果节点记 CANCELLED，outputText 仍保存并展示；是否可供验收/阅读、是否构成收费边界需要明确。来源：[18](../18-admin-console/task.md) 第一批 CR 第 2 轮。

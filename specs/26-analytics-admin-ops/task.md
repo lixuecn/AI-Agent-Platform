@@ -34,3 +34,11 @@
   - 关联：REQ-010；DES-008
   - 前置依赖：TASK-004–TASK-007
   - 验证：`e2e/admin-operations.spec.ts`。
+
+## 后续事项（来自其他目录）
+
+- [ ] **平台结果列表索引**：10 `platformOutcomeInvocationIds` 按 `(created_at, id)` 排序加派生分类，缺少对应索引；用真实规模数据跑 `EXPLAIN (ANALYZE, BUFFERS)`，评估部分索引与原始状态预过滤。来源：[18](../18-admin-console/task.md) 第二批 R2-A02。
+- [ ] **核对补投扫描的执行计划**：大规模积压下的执行计划与索引评估。来源：[18](../18-admin-console/task.md) 第一批 CR 第 2 轮。
+- [ ] **健康总览与举报列表聚合下推**：健康总览按 Agent 并行调用 `metricsSummary`、举报列表读取入选评价的全部举报，改为数据库侧聚合与每组限量。来源：[18](../18-admin-console/task.md) 第一批 CR A-03。
+- [ ] **核对跟踪的范围与规模**：`useReconcileWatcher` 只在管理后台布局挂载时工作（整页刷新或离开后台后不再跟踪），每条核对独立轮询、无并发限制；按实际积压量评估批量查询或提升到登录态布局。来源：[18](../18-admin-console/task.md) 第二批 CR 第 3 轮。
+- [ ] **核对跟踪自动化用例补强**：连续 500 直到停止、`500 → 500 → PENDING → 500` 验证退避序列（30 秒封顶）与计数归零。来源：[18](../18-admin-console/task.md) 第二批 R4-A01。
