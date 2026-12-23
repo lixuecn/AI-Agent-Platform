@@ -115,6 +115,8 @@ export interface ReviewCaseView {
   newRunId: string | null;
   createdAt: string;
   handledAt: string | null;
+  /** 18：平台人工处理意见（用户可见） */
+  handlerNote: string | null;
 }
 
 /** 任务详情的验收面板（REQ-007）：将结算与释放的金额、已交付与未交付项、重做状态 */

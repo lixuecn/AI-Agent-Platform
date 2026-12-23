@@ -251,7 +251,7 @@ describe('09 REQ-004 开发者接口测试（API）', () => {
     const reviewer = await withRoles(app, 'rv-rotate@example.com', ['USER', 'REVIEWER']);
     const approve = await reviewer
       .post(`/api/v1/admin/agents/${id}/approve`)
-      .send({ draftRevision: detail.draftRevision, reviewRound: 1, note: '通过' });
+      .send({ draftRevision: detail.draftRevision, reviewRound: 1, note: '审核通过同意' });
     expect(approve.status).toBe(409);
     expect(approve.body.message).toContain('重新测试');
     expect(await prismaOf(app).agentVersion.count({ where: { agentId: id } })).toBe(0);

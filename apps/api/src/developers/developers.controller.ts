@@ -1,6 +1,7 @@
 import { Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { z } from 'zod';
 import {
+  adminReasonBodySchema,
   type DeveloperApplicationPage,
   developerApplySchema,
   developerListQuerySchema,
@@ -10,7 +11,8 @@ import {
   developerUpdateSchema,
 } from '@agent-studio/contracts';
 import type { AuthUser } from '../auth/auth.types.js';
-import { CurrentUser, Roles } from '../auth/decorators.js';
+import { AdminAction, AdminRead } from '../admin/admin-action.js';
+import { CurrentUser } from '../auth/decorators.js';
 import { ZodBody, ZodQuery } from '../common/zod-validation.pipe.js';
 import { type ApplyInput, DevelopersService, type UpdateInput } from './developers.service.js';
 
@@ -51,11 +53,11 @@ export class DevelopersController {
   }
 }
 
-const revokeSchema = z.object({ reason: z.string().trim().min(1, '请填写原因').max(500) });
+const revokeSchema = adminReasonBodySchema;
 
 /** 开发者审核接口（审核界面见 18）：审核员或管理员可用，每次审核写审计。 */
 @Controller('admin/developer-applications')
-@Roles('REVIEWER', 'ADMIN')
+@AdminRead('review')
 export class DeveloperReviewController {
   constructor(private readonly developers: DevelopersService) {}
 
@@ -68,6 +70,7 @@ export class DeveloperReviewController {
 
   @Post(':id/review')
   @HttpCode(200)
+  @AdminAction('review', 'developer.review', 'developer_profile', { reasonField: 'note' })
   review(
     @Param('id', new ParseUUIDPipe()) id: string,
     @ZodBody(developerReviewSchema) body: z.infer<typeof developerReviewSchema>,
@@ -79,7 +82,7 @@ export class DeveloperReviewController {
   /** 撤销开发者身份仅限管理员。 */
   @Post(':id/revoke')
   @HttpCode(200)
-  @Roles('ADMIN')
+  @AdminAction('riskControl', 'developer.revoke', 'developer_profile')
   revoke(
     @Param('id', new ParseUUIDPipe()) id: string,
     @ZodBody(revokeSchema) body: z.infer<typeof revokeSchema>,

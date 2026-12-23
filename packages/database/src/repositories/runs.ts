@@ -64,6 +64,8 @@ export interface LockedRun {
   errorCode?: string | null;
   /** 15：模板任务的总期限（受理时冻结） */
   deadlineAt?: Date | null;
+  /** 13：请求取消的时刻（取消中转入结果不明时据此识别取消来源，18 CR S-01） */
+  cancelRequestedAt?: Date | null;
 }
 
 /** 锁住 Run 行（FOR UPDATE）并返回当前状态；不存在返回 null。 */
@@ -71,7 +73,8 @@ export async function lockRun(tx: Tx, runId: string): Promise<LockedRun | null> 
   const rows = await tx.$queryRaw<LockedRun[]>`
     SELECT r.id, r.job_id AS "jobId", r.hold_id AS "holdId", r.status::text AS status,
            j.owner_id AS "ownerId", r.workflow_version_id AS "workflowVersionId",
-           r.error_code AS "errorCode", r.deadline_at AS "deadlineAt"
+           r.error_code AS "errorCode", r.deadline_at AS "deadlineAt",
+           r.cancel_requested_at AS "cancelRequestedAt"
     FROM runs r JOIN jobs j ON j.id = r.job_id
     WHERE r.id = ${runId}::uuid
     FOR UPDATE OF r`;
@@ -259,17 +262,28 @@ export async function cancelRun(
         });
     }
     const ok = await markUnknown(tx, run, { errorCode: 'CANCEL_OUTCOME_UNKNOWN', message });
+    // 排队或等待重试时直接取消的 Run 没有经过 CANCEL_REQUESTED：补记取消时刻，核对时统一按取消来源识别
+    if (ok)
+      await tx.run.updateMany({
+        where: { id: run.id, cancelRequestedAt: null },
+        data: { cancelRequestedAt: now() },
+      });
     return ok ? 'UNKNOWN_OUTCOME' : null;
   }
+  return (await finishCancelled(tx, run, CANCELLABLE_RUN)) ? 'CANCELLED' : null;
+}
+
+/** 取消收尾（cancelRun 与 18 核对后按取消收尾共用）：Run 从 `from` 中的状态转为 CANCELLED。 */
+async function finishCancelled(tx: Tx, run: LockedRun, from: string[]): Promise<boolean> {
   const ok = await transition(
     tx,
     'run',
     run.id,
     'CANCELLED',
     { finishedAt: now() },
-    { status: { in: CANCELLABLE_RUN } },
+    { status: { in: from } },
   );
-  if (!ok) return null;
+  if (!ok) return false;
   await closeOpenNodes(tx, run.id, 'CANCELLED');
   await tx.agentInvocation.updateMany({
     where: { nodeRun: { runId: run.id }, status: { in: ['PREPARED', 'RETRY_WAIT'] } },
@@ -281,10 +295,10 @@ export async function cancelRun(
   });
   await appendRunEvent(tx, run.id, 'run.cancelled');
   // 16：模板 Run 取消前已有交付的节点 → 部分交付待验收（冻结保留）
-  if (await enterPartialReview(tx, run)) return 'CANCELLED';
+  if (await enterPartialReview(tx, run)) return true;
   await transition(tx, 'job', run.jobId, 'CANCELLED');
   await releaseHold(tx, run, 'USER_CANCELLED');
-  return 'CANCELLED';
+  return true;
 }
 
 /** Run 成功：任务进入待验收，冻结保持到验收（PRD §4.4：Run 成功不代表已验收）。 */
@@ -314,6 +328,69 @@ export async function markUnknown(tx: Tx, run: LockedRun, f: Failure): Promise<b
     message: f.message,
   });
   return true;
+}
+
+/** 因取消转入结果不明（13 cancelRun）的错误码：核对后按取消收尾 */
+export const CANCEL_OUTCOME_UNKNOWN = 'CANCEL_OUTCOME_UNKNOWN';
+
+/** 模板任务失败或超时停止时、有可能已执行的重试而转入结果不明的错误码（不是用户取消，核对后按失败/成功收尾） */
+export const WORKFLOW_OUTCOME_UNKNOWN = 'WORKFLOW_OUTCOME_UNKNOWN';
+
+/**
+ * 结果不明的 Run 是否源自用户取消（核对后按取消收尾、成功结果不入库不计费，与 CANCEL_REQUESTED 一致）。
+ * 唯一依据是取消请求时刻：取消中发生超时、网络错误或执行中断时 Run 的错误码是原始调用错误（18 CR S-01）；
+ * 错误码不作依据——工作流失败停止也曾使用相同错误码，按错误码会把未取消的任务当作取消、漏计费（第 2 轮 R2-S01）。
+ * 所有取消入口都会写 cancel_requested_at（API 取消中、cancelRun 直接转结果不明时补记）。
+ */
+export const isCancelOutcome = (run: Pick<LockedRun, 'status' | 'cancelRequestedAt'>) =>
+  run.status === 'UNKNOWN_OUTCOME' && !!run.cancelRequestedAt;
+
+async function statusOf(tx: Tx, runId: string) {
+  return tx.run.findUnique({
+    where: { id: runId },
+    select: { status: true, errorCode: true, errorMessage: true, cancelRequestedAt: true },
+  });
+}
+
+/**
+ * 结果不明的 Run 收尾（18 DES-003）：核对（或迟到的进行中调用结果）使节点到达终态后调用，调用方持有 Run 行锁。
+ * - Run 已不是 UNKNOWN_OUTCOME：不动，返回 null；
+ * - 仍有未终态的节点（UNKNOWN / 在途调用、产物入库中）：保持，返回 'waiting'；
+ * - 因取消转入结果不明：按取消收尾（模板任务有已交付节点进入部分交付待验收，否则释放冻结）；
+ * - 必需节点全部成功：Run 成功、任务待验收；
+ * - 否则按失败收尾（failRun：模板任务有已交付节点进入部分交付待验收，否则释放冻结）。
+ */
+export async function settleUnknownRun(
+  tx: Tx,
+  run: LockedRun,
+): Promise<'waiting' | 'succeeded' | 'failed' | 'cancelled' | null> {
+  const cur = await statusOf(tx, run.id);
+  if (cur?.status !== 'UNKNOWN_OUTCOME') return null;
+  const nodes = await tx.nodeRun.findMany({
+    where: { runId: run.id },
+    orderBy: { createdAt: 'asc' },
+    select: { status: true, definition: true, errorCode: true, errorMessage: true },
+  });
+  if (nodes.some((n) => OPEN_NODE.includes(n.status))) return 'waiting';
+  const locked = {
+    ...run,
+    status: cur.status,
+    errorCode: cur.errorCode,
+    cancelRequestedAt: cur.cancelRequestedAt,
+  };
+  if (isCancelOutcome(locked))
+    return (await finishCancelled(tx, locked, ['UNKNOWN_OUTCOME'])) ? 'cancelled' : null;
+  const required = (n: (typeof nodes)[number]) =>
+    (n.definition as { required?: boolean } | null)?.required !== false;
+  const unsuccessful = nodes.filter((n) => required(n) && n.status !== 'SUCCEEDED');
+  if (nodes.length > 0 && unsuccessful.length === 0)
+    return (await succeedRun(tx, locked)) ? 'succeeded' : null;
+  const root = unsuccessful.find((n) => n.status === 'FAILED') ?? unsuccessful[0];
+  const f = {
+    errorCode: root?.errorCode ?? cur.errorCode ?? 'NODE_FAILED',
+    message: root?.errorMessage ?? cur.errorMessage ?? '核对后判定未交付',
+  };
+  return (await failRun(tx, locked, f)) ? 'failed' : null;
 }
 
 /** 已发出或已返回结果的调用：继续等其结果写回、核对或产物入库，不在这里处理 */
@@ -416,6 +493,11 @@ export async function afterNodeSucceeded(
   run: LockedRun,
   nodeRunId: string,
 ): Promise<'succeeded' | 'advancing'> {
+  // 18：结果不明的 Run（核对成功、或迟到的进行中结果）由收尾规则决定，编排器不推进 UNKNOWN_OUTCOME
+  if ((await statusOf(tx, run.id))?.status === 'UNKNOWN_OUTCOME') {
+    const r = await settleUnknownRun(tx, run);
+    return r === 'succeeded' ? 'succeeded' : 'advancing';
+  }
   if (!isWorkflowRun(run)) {
     await succeedRun(tx, run);
     return 'succeeded';
@@ -435,7 +517,9 @@ export async function failNode(
   node: { id: string; nodeKey: string },
   f: Failure,
 ): Promise<'failed' | 'advancing'> {
-  if (!isWorkflowRun(run)) {
+  // 18：结果不明的 Run 只记节点失败，再按收尾规则决定（可能仍等待其他节点、或因取消转入而按取消收尾）
+  const unknown = (await statusOf(tx, run.id))?.status === 'UNKNOWN_OUTCOME';
+  if (!isWorkflowRun(run) && !unknown) {
     await failRun(tx, run, f);
     return 'failed';
   }
@@ -474,6 +558,10 @@ export async function failNode(
         leaseUntil: null,
       },
     });
+  }
+  if (unknown) {
+    const r = await settleUnknownRun(tx, run);
+    return r === 'waiting' ? 'advancing' : 'failed';
   }
   await enqueueAdvance(tx, run.id, `node:${node.id}:failed`);
   return 'advancing';

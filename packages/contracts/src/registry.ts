@@ -1,5 +1,6 @@
 import type { AgentHealthStatus } from './governance';
 import { z } from 'zod';
+import { adminReasonBodySchema, adminReasonSchema } from './admin-reason';
 import { PROTOCOL_ARTIFACT_TYPES, PROTOCOL_VERSION } from './agent-protocol';
 
 /** 07 Agent Registry：能力字典、草稿字段、URL 与受限 JSON Schema 规则（前后端共用）。 */
@@ -699,12 +700,13 @@ export const agentReviewSchema = z.object({
   draftRevision: z.number().int().min(1),
   /** 审核者看到的提交轮次：驳回后原样重新提交会产生新轮次，旧页面的审核请求返回 409。 */
   reviewRound: z.number().int().min(1),
-  note: z.string().trim().max(500, '审核意见最多 500 个字符').optional().default(''),
+  /** 审核意见（开发者可见），同时作为审计理由（18 REQ-001：5–500 字符） */
+  note: adminReasonSchema,
 });
 export const agentRejectSchema = z.object({
   draftRevision: z.number().int().min(1),
   reviewRound: z.number().int().min(1),
-  note: z.string().trim().min(1, '驳回时必须填写审核意见').max(500, '审核意见最多 500 个字符'),
+  note: adminReasonSchema,
 });
 export const reviewQueueQuerySchema = z.object({
   cursor: z.uuid().optional(),
@@ -712,9 +714,9 @@ export const reviewQueueQuerySchema = z.object({
 });
 export type ReviewQueueQuery = z.infer<typeof reviewQueueQuerySchema>;
 
-export const agentDisableSchema = z.object({
-  reason: z.string().trim().min(1, '请填写禁用原因').max(500),
-});
+export const agentDisableSchema = adminReasonBodySchema;
+/** 解除禁用同样需要理由（18 REQ-001） */
+export const agentEnableSchema = adminReasonBodySchema;
 
 /** 提交审核未满足的前置条件（REQ-003.02）。 */
 export const PUBLISH_BLOCKERS = [
@@ -802,6 +804,14 @@ export interface AgentSummaryView {
   /** 健康状态由 10 提供，接入前为 UNKNOWN。 */
   health: AgentHealthStatus;
   updatedAt: string;
+}
+
+/** 18 DES-002：审核详情附加信息（只给审核人） */
+export interface AgentReviewExtras {
+  /** 与当前发布版本相比变化的草稿字段（首次发布时 baseVersion 与 changedFields 为 null） */
+  reviewDiff: { baseVersion: number | null; changedFields: string[] | null };
+  /** 最近一次契约测试（09）；current：针对当前草稿版本且所用凭据仍是当前凭据 */
+  latestTest: { passed: boolean; at: string; draftRevision: number; current: boolean } | null;
 }
 
 export interface AgentDetailView extends AgentSummaryView {

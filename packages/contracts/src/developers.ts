@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { adminReasonSchema } from './admin-reason';
 import { emailSchema, type Role } from './auth';
 
 /** 06 REQ-002 / REQ-003：开发者申请与资料。 */
@@ -81,7 +82,8 @@ export const developerReviewSchema = z
     decision: z.enum(['APPROVE', 'REJECT']),
     /** 审核者看到的申请版本；申请在此期间被重新提交时返回 409。 */
     revision: z.number().int().min(1),
-    note: z.string().trim().max(500, '审核意见最多 500 个字符').optional().default(''),
+    /** 审核意见（申请人可见），同时作为审计理由（18 REQ-001：5–500 字符） */
+    note: adminReasonSchema,
   })
   .refine((v) => v.decision === 'APPROVE' || v.note.length > 0, {
     path: ['note'],

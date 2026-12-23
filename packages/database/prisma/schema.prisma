@@ -69,6 +69,9 @@ model User {
   agentReviews      AgentReview[]
   reviewReports     ReviewReport[]
   notifications     Notification[]
+  /// 18：未知结果核对、告警确认（操作者）
+  reconciliations   InvocationReconciliation[]
+  alertAcks         AlertAck[]
 
   @@map("users")
 }
@@ -1101,6 +1104,8 @@ model AgentInvocation {
   attempts     InvocationAttempt[]
   artifacts    Artifact[]
   rewards      DeveloperRewardLedger[]
+  /// 18：人工核对记录
+  reconciliations InvocationReconciliation[]
 
   @@unique([agentVersionId, externalTaskId])
   @@index([status, updatedAt])
@@ -1466,4 +1471,49 @@ model ReconcileAlert {
 
   @@index([createdAt])
   @@map("reconcile_alerts")
+}
+
+// ───────────── 18 管理后台 ─────────────
+
+/// 未知结果核对（18 DES-003）：resolution succeeded/failed、status PENDING/APPLIED/REJECTED（CHECK）。
+/// 部分唯一索引（迁移 SQL）保证同一调用最多一条 PENDING 或 APPLIED；被拒绝的成功核对之后可改判失败。
+model InvocationReconciliation {
+  id             String    @id @default(uuid()) @db.Uuid
+  invocationId   String    @map("invocation_id") @db.Uuid
+  runId          String    @map("run_id") @db.Uuid
+  resolution     String
+  status         String
+  evidence       String
+  reason         String
+  /// 判定成功时用于查询的外部任务号（调用上已记录的优先）
+  externalTaskId String?   @map("external_task_id")
+  rejectReason   String?   @map("reject_reason")
+  actorId        String    @map("actor_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(3)
+  /// 查询认领（CR I-01）：同一核对同时只有一个 Worker 向服务方查询，写回以认领令牌为条件
+  claimToken     String?   @map("claim_token") @db.Uuid
+  claimedUntil   DateTime? @map("claimed_until") @db.Timestamptz(3)
+
+  invocation AgentInvocation @relation(fields: [invocationId], references: [id], onDelete: Restrict)
+  actor      User            @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([invocationId, createdAt])
+  @@index([status, createdAt])
+  @@map("invocation_reconciliations")
+}
+
+/// 告警确认（18 DES-004）：同一告警键一条，再次确认覆盖；告警在确认之后又出现新的发生时重新显示为未确认。
+model AlertAck {
+  id        String   @id @default(uuid()) @db.Uuid
+  kind      String
+  key       String
+  reason    String
+  actorId   String   @map("actor_id") @db.Uuid
+  ackedAt   DateTime @default(now()) @map("acked_at") @db.Timestamptz(3)
+
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@unique([kind, key])
+  @@map("alert_acks")
 }

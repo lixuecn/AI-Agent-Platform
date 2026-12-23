@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
+import { AdminModule } from './admin/admin.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AllExceptionsFilter } from './common/errors/all-exceptions.filter.js';
@@ -60,6 +61,7 @@ export class AppModule implements NestModule {
         WorkflowsModule,
         ReviewsModule,
         DashboardModule,
+        AdminModule,
         ToolsModule,
         HealthModule,
         ...(env.NODE_ENV === 'production' ? [] : [DevModule]),

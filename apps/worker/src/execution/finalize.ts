@@ -98,7 +98,7 @@ export async function prepareOutput(
 
 /**
  * 写回的来源条件（CR）：Worker 只能从自己持有的状态推进（同步写回 SENT、轮询 ACCEPTED + 当前序号），
- * UNKNOWN → 终态只开放给核对流程（18）；条件不满足时只记录为迟到观测。
+ * UNKNOWN → 终态只开放给核对流程（18，以 status UNKNOWN 为条件）；条件不满足时只记录为迟到观测。
  */
 export type Expect = Record<string, unknown>;
 
@@ -148,17 +148,34 @@ export async function completeSuccess(
   const declared = Array.isArray(out.artifacts)
     ? (out.artifacts as unknown as DeclaredArtifact[])
     : [];
-  if (declared.length === 0 || run.status === 'CANCEL_REQUESTED') {
+  // 已请求取消、或因取消转入结果不明（18 核对成功）：结果只保留为记录，产物不入库。
+  // 节点记为 CANCELLED 而不是 SUCCEEDED——部分交付、结算与奖励只按 SUCCEEDED 节点计算，
+  // 取消后才拿到的结果不能计入交付（18 CR S-02）
+  if (run.status === 'CANCEL_REQUESTED' || runs.isCancelOutcome(run)) {
+    await tx.nodeRun.update({ where: { id: inv.nodeRunId }, data: outputs });
+    if (
+      await runs.transition(tx, 'nodeRun', inv.nodeRunId, 'CANCELLED', {
+        finishedAt: now,
+        errorCode: 'RESULT_AFTER_CANCEL',
+        errorMessage: '取消后收到的结果，仅作记录，不计入交付',
+      })
+    )
+      await runs.appendRunEvent(tx, run.id, 'node.cancelled', {
+        nodeId: inv.nodeKey,
+        errorCode: 'RESULT_AFTER_CANCEL',
+        message: '取消后收到的结果，仅作记录，不计入交付',
+      });
+    if (run.status === 'CANCEL_REQUESTED') await runs.cancelRun(tx, run);
+    else await runs.settleUnknownRun(tx, run);
+    return 'cancelled';
+  }
+  if (declared.length === 0) {
     await runs.transition(tx, 'nodeRun', inv.nodeRunId, 'SUCCEEDED', {
       finishedAt: now,
       ...outputs,
     });
     await runs.appendRunEvent(tx, run.id, 'node.completed', { nodeId: inv.nodeKey });
-    if (run.status === 'CANCEL_REQUESTED') {
-      await runs.cancelRun(tx, run);
-      return 'cancelled';
-    }
-    // 单服务任务 Run 成功；模板任务交给编排器推进（15）
+    // 单服务任务 Run 成功；模板任务交给编排器推进（15）；结果不明的 Run 按 18 收尾规则
     await runs.afterNodeSucceeded(tx, run, inv.nodeRunId);
     return 'succeeded';
   }

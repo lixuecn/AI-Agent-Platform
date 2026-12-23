@@ -420,6 +420,8 @@ export const RUN_EVENT_TYPES = [
   'job.rejected',
   'job.closed',
   'job.redo',
+  // 18：人工核对结果不明的调用（判定失败生效、查到成功结果生效、核对未生效）
+  'invocation.reconciled',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -462,6 +464,8 @@ export type ArtifactIngestJobData = { kind: 'artifact-ingest'; nodeRunId: string
 export type RecoveryJobData = { kind: 'tick' };
 /** 15：工作流编排（受理后启动、节点终态后推进；载荷只含 Run ID） */
 export type WorkflowControlJobData = { kind: 'advance'; runId: string };
+/** 18：判定成功的核对，向服务方查询一次结果（与状态查询同一队列） */
+export type ReconcileJobData = { kind: 'reconcile'; reconciliationId: string };
 
 export const OUTBOX_TOPICS = [
   'agent-dispatch',
@@ -469,6 +473,7 @@ export const OUTBOX_TOPICS = [
   'artifact-ingest',
   'settlement',
   'workflow-control',
+  'invocation-reconcile',
 ] as const;
 export type OutboxTopic = (typeof OUTBOX_TOPICS)[number];
 

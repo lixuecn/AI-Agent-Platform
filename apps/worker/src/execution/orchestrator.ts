@@ -157,7 +157,8 @@ async function advanceOnce(
           );
           if (uncertain) {
             await runs.markUnknown(tx, run, {
-              errorCode: 'CANCEL_OUTCOME_UNKNOWN',
+              // 不是用户取消：使用独立错误码，核对后按失败/成功收尾（18 第 2 轮 R2-S01）
+              errorCode: runs.WORKFLOW_OUTCOME_UNKNOWN,
               message: '工作流已停止，但此前的尝试可能已被服务方执行，结果待核对',
             });
             return 'unknown' as const;

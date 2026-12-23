@@ -1,6 +1,6 @@
 import { isIdempotent } from '@agent-studio/agent-gateway';
 import { JOB_LIMITS } from '@agent-studio/contracts';
-import { runs } from '@agent-studio/database';
+import { reconciliations, runs } from '@agent-studio/database';
 import {
   expireStaleLeases,
   LeaseError,
@@ -24,6 +24,8 @@ export interface RecoveryReport {
   reingested: number;
   /** 15：补投丢失的工作流推进（含超时检查） */
   advanced: number;
+  /** 18：补投长时间未处理的核对查询 */
+  reconciles: number;
   cancelled: number;
   expiredQuotes: number;
   orphans: number;
@@ -49,6 +51,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     repolled: 0,
     reingested: 0,
     advanced: 0,
+    reconciles: 0,
     cancelled: 0,
     expiredQuotes: 0,
     orphans: 0,
@@ -66,7 +69,9 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
       -- 无关联调用的占用（i.id IS NULL）必须显式保留，否则 NOT(NULL) 会把它永久漏掉（CR 第 4 轮 R4-02）
       AND (
         i.id IS NULL
-        OR i.status <> 'UNKNOWN'
+        -- 结果不明、或人工判定失败（服务方可能仍在执行，CR S-03）：安全过期之前不释放
+        OR NOT (i.status = 'UNKNOWN'
+                OR (i.status = 'FAILED' AND COALESCE(i.error_code, '') = ${reconciliations.RECONCILED_FAILED}))
         OR GREATEST(i.deadline, COALESCE(i.remote_end_at, i.deadline))
           + ${UNKNOWN_HOLD_GRACE_MS} * interval '1 millisecond' <= ${new Date(now)}
       )
@@ -94,7 +99,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     const token = lease.fencingToken;
     const beforeSafeExpiry = !!inv && safeExpiryOf(inv) > now;
     // 结果不明：远端可能仍在执行，安全过期之前继续占用（I-03；不要求 token 一致，N-02）
-    if (inv?.status === 'UNKNOWN' && beforeSafeExpiry) continue;
+    if (inv && reconciliations.mayStillExecute(inv) && beforeSafeExpiry) continue;
     // 可能已执行、等待重试：接管后发出前 Worker 中断时，占用已换新 token 而调用记录还是旧的。
     // 安全过期前不释放，把调用记录的 token 对齐到占用，交回派发接管（N-02）
     if (inv?.status === 'RETRY_WAIT' && inv.mayHaveExecuted && beforeSafeExpiry) {
@@ -347,6 +352,30 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     if (recent > 0) continue;
     await runs.enqueueAdvance(db, r.id, `rec:${now}`);
     report.advanced += 1;
+  }
+
+  // 2d. 18：判定成功的核对长时间仍 PENDING（队列任务重试用尽被移除、或投递丢失）→ 补投查询。
+  // 处理器先认领再查询，重复投递幂等。
+  // 正被认领查询（未到期）、最近 lostBefore 之后已有投递或仍有 PENDING 投递的不补；
+  // 这些条件在取批之前于数据库内排除（第 2 轮 R2-A02：避免一批 100 条都有近期投递时后面的丢失任务一直排不到）
+  const reconciling = await db.$queryRaw<{ id: string }[]>`
+    SELECT r.id::text AS id FROM invocation_reconciliations r
+    WHERE r.status = 'PENDING' AND r.resolution = 'succeeded' AND r.created_at < ${lostBefore}
+      AND (r.claimed_until IS NULL OR r.claimed_until <= clock_timestamp())
+      AND NOT EXISTS (
+        SELECT 1 FROM outbox_events o
+        WHERE starts_with(o.dedup_key, 'reconcile:' || r.id::text)
+          AND (o.status = 'PENDING' OR o.created_at > ${lostBefore}))
+    ORDER BY r.created_at, r.id
+    LIMIT 100`;
+  for (const r of reconciling) {
+    await runs.enqueueOutbox(
+      db,
+      'invocation-reconcile',
+      { kind: 'reconcile', reconciliationId: r.id },
+      `reconcile:${r.id}:rec:${now}`,
+    );
+    report.reconciles += 1;
   }
 
   // 3. 已请求取消、没有在途调用的 Run

@@ -5,7 +5,7 @@ import { SessionService } from '../auth/session.service.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
 
-/** 账户停用/启用（02 REQ-006）。管理后台接口见 13，本目录只提供服务方法。 */
+/** 账户停用/启用（02 REQ-006）。管理后台接口见 18（admin-users.controller）。 */
 @Injectable()
 export class UserAdminService {
   constructor(
@@ -45,14 +45,20 @@ export class UserAdminService {
     ); // 防止并发停用导致没有可用管理员
   }
 
-  async enableUser(userId: string, actorId: string): Promise<void> {
+  async enableUser(userId: string, actorId: string, reason?: string): Promise<void> {
     await this.prisma.client.$transaction(async (tx) => {
       const target = await tx.user.findUnique({ where: { id: userId } });
       if (!target) throw new AppException(ErrorCode.NOT_FOUND, '用户不存在');
       if (target.status === 'ACTIVE') return;
       await tx.user.update({ where: { id: userId }, data: { status: 'ACTIVE' } });
       await this.audit.record(
-        { actorId, action: 'user.enable', resourceType: 'user', resourceId: userId },
+        {
+          actorId,
+          action: 'user.enable',
+          resourceType: 'user',
+          resourceId: userId,
+          metadata: reason ? { reason } : {},
+        },
         tx,
       );
     });

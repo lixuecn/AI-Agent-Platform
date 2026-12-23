@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   AGENT_DRAFT_DEFAULTS,
   type AgentDetailView,
+  type AgentReviewExtras,
   type AgentDraft,
   type AgentDraftInput,
   type AgentSummaryView,
@@ -229,6 +230,43 @@ export class RegistryService {
       ? await this.publishBlockers(row)
       : [];
     return this.toDetail(row, blockers);
+  }
+
+  /**
+   * 审核附加信息（18 DES-002）：草稿（按发布时同一 schema 补齐默认值）与当前发布版本快照逐字段比较，
+   * 键序无关；最近一次契约测试沿用发布前置条件的端口（含凭据是否仍为当前版本）。
+   */
+  async reviewExtras(id: string): Promise<AgentReviewExtras> {
+    const row = await this.db.agent.findUnique({
+      where: { id },
+      select: {
+        draft: true,
+        draftRevision: true,
+        currentVersion: { select: { version: true, snapshot: true } },
+      },
+    });
+    if (!row) throw notFound();
+    const parsed = this.schemas.complete.safeParse(row.draft);
+    const draft = (parsed.success ? parsed.data : row.draft) as Record<string, unknown>;
+    const base = row.currentVersion;
+    const before = (base?.snapshot ?? {}) as Record<string, unknown>;
+    const changedFields = base
+      ? [...new Set([...Object.keys(before), ...Object.keys(draft)])]
+          .filter((k) => stableJson(before[k]) !== stableJson(draft[k]))
+          .sort()
+      : null;
+    const test = await this.prerequisites.latestInterfaceTest(id, hostnameOf(draft.executeUrl));
+    return {
+      reviewDiff: { baseVersion: base?.version ?? null, changedFields },
+      latestTest: test
+        ? {
+            passed: test.passed,
+            at: test.at.toISOString(),
+            draftRevision: test.draftRevision,
+            current: test.draftRevision === row.draftRevision && test.credentialCurrent,
+          }
+        : null,
+    };
   }
 
   private toDetail(row: AgentRow, publishBlockers: PublishCheckItem[]): AgentDetailView {
@@ -485,6 +523,36 @@ export class RegistryService {
     };
   }
 
+  /**
+   * 锁住 Agent 所属开发者的申请行（FOR SHARE）并返回身份是否有效（第 2 轮 R2-I01）。
+   * 必须在锁 Agent 行之前调用：撤销开发者的事务先更新申请行、再暂停其 Agent，
+   * 审核发布与解除禁用按同一顺序（开发者 → Agent）加锁，两者串行——
+   * 撤销先提交则这里读到已撤销；这里先提交则撤销随后看到已发布的 Agent 并暂停。
+   */
+  private async lockDeveloperOf(tx: Tx, agentId: string): Promise<boolean> {
+    const agent = await tx.agent.findUnique({
+      where: { id: agentId },
+      select: { developerId: true },
+    });
+    if (!agent) return false;
+    await tx.$queryRaw`
+      SELECT id FROM developer_profiles WHERE user_id = ${agent.developerId}::uuid FOR SHARE`;
+    return this.developerActive(tx, agent.developerId);
+  }
+
+  /** 开发者身份有效：账号启用、持有 DEVELOPER 角色、开发者申请已通过（与可执行判定同一口径）。 */
+  private async developerActive(tx: Tx, userId: string): Promise<boolean> {
+    const user = await tx.user.findUnique({
+      where: { id: userId },
+      select: { status: true, roles: true, developerProfile: { select: { status: true } } },
+    });
+    return (
+      user?.status === 'ACTIVE' &&
+      user.roles.includes('DEVELOPER') &&
+      user.developerProfile?.status === 'APPROVED'
+    );
+  }
+
   /** 锁定并检查可审核：草稿审核中、草稿版本与提交轮次与审核者所见一致、审核者不是所有者。 */
   private async lockForReview(tx: Tx, id: string, seen: ReviewSeen, reviewerId: string) {
     const row = await this.lockAgent(tx, id);
@@ -504,7 +572,10 @@ export class RegistryService {
   /** 通过：冻结为新的不可变版本并成为当前版本。 */
   async approve(id: string, seen: ReviewSeen, note: string, reviewer: Pick<AuthUser, 'id'>) {
     return this.db.$transaction(async (tx) => {
+      // 18 CR I-05 / R2-I01：先锁开发者再锁 Agent（与撤销同序），身份在提交后被撤销或停用时不能通过发布
+      const active = await this.lockDeveloperOf(tx, id);
       const row = await this.lockForReview(tx, id, seen, reviewer.id);
+      if (!active) throw conflict('开发者身份已失效，不能发布');
       const parsed = this.schemas.complete.safeParse(row.draft);
       if (!parsed.success || schemaCompileIssues(parsed.data).length > 0)
         throw conflict('草稿不完整，不能发布');
@@ -687,15 +758,23 @@ export class RegistryService {
   }
 
   /** 解除禁用：恢复到禁用前的状态。 */
-  async enable(id: string, admin: Pick<AuthUser, 'id'>) {
+  async enable(id: string, admin: Pick<AuthUser, 'id'>, reason = '') {
     await this.db.$transaction(async (tx) => {
+      // 先锁开发者再锁 Agent（与撤销同序，R2-I01）
+      const active = await this.lockDeveloperOf(tx, id);
       const row = await this.lockAgent(tx, id);
       if (!row) throw notFound();
       if (row.status !== 'DISABLED' || !row.disabledFromStatus) throw conflict('服务未被禁用');
+      // 18 CR I-05：开发者身份已失效时，原本已发布的服务恢复为暂停（与撤销时自动暂停一致），由开发者重新获批后自行恢复
+      const restored =
+        row.disabledFromStatus === 'PUBLISHED' && !active ? 'PAUSED' : row.disabledFromStatus;
       await tx.agent.update({
         where: { id },
         data: {
-          status: row.disabledFromStatus,
+          status: restored,
+          ...(restored === 'PAUSED' && row.disabledFromStatus === 'PUBLISHED'
+            ? { pausedAt: new Date() }
+            : {}),
           disabledFromStatus: null,
           disabledAt: null,
           disabledReason: null,
@@ -707,10 +786,23 @@ export class RegistryService {
           action: 'agent.enable',
           resourceType: 'agent',
           resourceId: id,
-          metadata: { restored: row.disabledFromStatus },
+          metadata: { restored, reason },
         },
         tx,
       );
     });
   }
+}
+
+/** 键序无关的 JSON（jsonb 不保留键序）；undefined 与缺失等同 */
+function stableJson(v: unknown): string {
+  if (v === undefined) return 'undefined';
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o)
+    .filter((k) => o[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`)
+    .join(',')}}`;
 }

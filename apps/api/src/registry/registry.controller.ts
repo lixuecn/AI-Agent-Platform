@@ -4,16 +4,19 @@ import {
   reviewQueueQuerySchema,
   type ReviewQueueQuery,
   agentDisableSchema,
+  agentEnableSchema,
   agentRejectSchema,
   agentReviewSchema,
   agentRevisionSchema,
   type AgentDetailView,
+  type AgentReviewExtras,
   type AgentSummaryView,
   type CapabilityView,
   createAgentSchema,
   updateAgentSchema,
 } from '@agent-studio/contracts';
 import type { AuthUser } from '../auth/auth.types.js';
+import { AdminAction, AdminRead } from '../admin/admin-action.js';
 import { CurrentUser, Public, Roles } from '../auth/decorators.js';
 import { ZodBody, ZodQuery } from '../common/zod-validation.pipe.js';
 import { hostnameOf, VerificationService } from '../verification/verification.service.js';
@@ -92,7 +95,7 @@ export class DeveloperAgentsController {
 
 /** Agent 审核与禁用接口（审核界面见 18）：审核员或管理员审核；禁用、解除禁用仅管理员。 */
 @Controller('admin/agents')
-@Roles('REVIEWER', 'ADMIN')
+@AdminRead('review')
 export class AgentReviewController {
   constructor(
     private readonly registry: RegistryService,
@@ -106,21 +109,25 @@ export class AgentReviewController {
 
   /** 审核详情：附带同一主机在有效期内被其他开发者验证的人数（多方声明提示，08 REQ-001）。 */
   @Get(':id')
+  @AdminAction('review', 'agent.detail', 'agent', { read: true })
   async detail(
     @CurrentUser() user: AuthUser,
     @Param('id', uuid) id: string,
-  ): Promise<AgentDetailView & { otherOwnershipClaims: number }> {
+  ): Promise<AgentDetailView & AgentReviewExtras & { otherOwnershipClaims: number }> {
     const detail = await this.registry.detail(user, id, true);
     const host = hostnameOf(detail.draft.executeUrl);
     const developerId = await this.registry.developerOf(id);
     return {
       ...detail,
+      // 18：与当前发布版本的差异、最近一次接口测试
+      ...(await this.registry.reviewExtras(id)),
       otherOwnershipClaims: host ? await this.verification.otherClaims(host, developerId) : 0,
     };
   }
 
   @Post(':id/approve')
   @HttpCode(200)
+  @AdminAction('review', 'agent.approve', 'agent', { reasonField: 'note' })
   approve(
     @CurrentUser() user: AuthUser,
     @Param('id', uuid) id: string,
@@ -131,6 +138,7 @@ export class AgentReviewController {
 
   @Post(':id/reject')
   @HttpCode(204)
+  @AdminAction('review', 'agent.reject', 'agent', { reasonField: 'note' })
   reject(
     @CurrentUser() user: AuthUser,
     @Param('id', uuid) id: string,
@@ -141,7 +149,7 @@ export class AgentReviewController {
 
   @Post(':id/disable')
   @HttpCode(204)
-  @Roles('ADMIN')
+  @AdminAction('riskControl', 'agent.disable', 'agent')
   disable(
     @CurrentUser() user: AuthUser,
     @Param('id', uuid) id: string,
@@ -152,8 +160,12 @@ export class AgentReviewController {
 
   @Post(':id/enable')
   @HttpCode(204)
-  @Roles('ADMIN')
-  enable(@CurrentUser() user: AuthUser, @Param('id', uuid) id: string): Promise<void> {
-    return this.registry.enable(id, user);
+  @AdminAction('riskControl', 'agent.enable', 'agent')
+  enable(
+    @CurrentUser() user: AuthUser,
+    @Param('id', uuid) id: string,
+    @ZodBody(agentEnableSchema) body: z.infer<typeof agentEnableSchema>,
+  ): Promise<void> {
+    return this.registry.enable(id, user, body.reason);
   }
 }

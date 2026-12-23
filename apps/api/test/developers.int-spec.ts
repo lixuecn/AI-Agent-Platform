@@ -44,7 +44,7 @@ async function approvedDeveloper(
   const admin = await userWithRoles(`admin-${email}`, ['USER', 'ADMIN']);
   const res = await admin
     .post(`/api/v1/admin/developer-applications/${body.id}/review`)
-    .send({ decision: 'APPROVE', revision: 1 });
+    .send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 });
   expect(res.status).toBe(200);
   return Object.assign(u, { profileId: body.id as string });
 }
@@ -77,7 +77,7 @@ describe('06 REQ-002 开发者申请与审核', () => {
 
     const ok = await reviewer
       .post(`/api/v1/admin/developer-applications/${res.body.id}/review`)
-      .send({ decision: 'APPROVE', revision: 1 });
+      .send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 });
     expect(ok.status).toBe(200);
     expect(ok.body.status).toBe('APPROVED');
 
@@ -92,12 +92,13 @@ describe('06 REQ-002 开发者申请与审核', () => {
     expect(actions).toEqual([
       ['developer.apply', user.userId],
       ['developer.approve', reviewer.userId],
+      ['admin.developer.review', reviewer.userId],
     ]);
 
     // 已审核的申请不能再次审核
     const again = await reviewer
       .post(`/api/v1/admin/developer-applications/${res.body.id}/review`)
-      .send({ decision: 'REJECT', note: 'x', revision: 1 });
+      .send({ decision: 'REJECT', note: '再次审核意见', revision: 1 });
     expect(again.status).toBe(409);
   });
 
@@ -177,8 +178,8 @@ describe('06 REQ-002 开发者申请与审核', () => {
     const r2 = await userWithRoles('r2@example.com', ['USER', 'REVIEWER']);
     const url = `/api/v1/admin/developer-applications/${body.id}/review`;
     const out = await Promise.all([
-      r1.post(url).send({ decision: 'APPROVE', revision: 1 }),
-      r2.post(url).send({ decision: 'REJECT', note: '不通过', revision: 1 }),
+      r1.post(url).send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 }),
+      r2.post(url).send({ decision: 'REJECT', note: '资料不符合要求', revision: 1 }),
     ]);
     expect(out.map((r) => r.status).sort()).toEqual([200, 409]);
   });
@@ -187,9 +188,13 @@ describe('06 REQ-002 开发者申请与审核', () => {
     const u = await registerUser(app, 'self@example.com');
     const { body } = await apply(u);
     const url = `/api/v1/admin/developer-applications/${body.id}/review`;
-    expect((await u.post(url).send({ decision: 'APPROVE', revision: 1 })).status).toBe(403);
+    expect(
+      (await u.post(url).send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 })).status,
+    ).toBe(403);
     const op = await userWithRoles('op@example.com', ['USER', 'OPERATOR']);
-    expect((await op.post(url).send({ decision: 'APPROVE', revision: 1 })).status).toBe(403);
+    expect(
+      (await op.post(url).send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 })).status,
+    ).toBe(403);
     expect((await op.agent.get('/api/v1/admin/developer-applications')).status).toBe(403);
 
     // 审核员自己申请开发者，不能自己审核
@@ -197,7 +202,7 @@ describe('06 REQ-002 开发者申请与审核', () => {
     const own = await apply(rv, { ...APPLY, displayName: 'Reviewer Co' });
     const selfReview = await rv
       .post(`/api/v1/admin/developer-applications/${own.body.id}/review`)
-      .send({ decision: 'APPROVE', revision: 1 });
+      .send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 });
     expect(selfReview.status).toBe(403);
   });
 
@@ -214,18 +219,18 @@ describe('06 REQ-002 开发者申请与审核', () => {
     const admin = await userWithRoles('root@example.com', ['USER', 'ADMIN']);
     await admin
       .post(`/api/v1/admin/developer-applications/${body.id}/review`)
-      .send({ decision: 'APPROVE', revision: 1 });
+      .send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 });
     const reviewer = await userWithRoles('rv2@example.com', ['USER', 'REVIEWER']);
     expect(
       (
         await reviewer
           .post(`/api/v1/admin/developer-applications/${body.id}/revoke`)
-          .send({ reason: '违规' })
+          .send({ reason: '存在违规行为' })
       ).status,
     ).toBe(403);
     const r = await admin
       .post(`/api/v1/admin/developer-applications/${body.id}/revoke`)
-      .send({ reason: '违规' });
+      .send({ reason: '存在违规行为' });
     expect(r.body.status).toBe('REVOKED');
     expect((await u.agent.get('/api/v1/users/me')).body.roles).toEqual(['USER']);
     expect(
@@ -398,7 +403,7 @@ describe('06 REQ-002 审核绑定申请版本', () => {
     const url = `/api/v1/admin/developer-applications/${body.id}/review`;
     // r1、r2 都看到了版本 1；r1 驳回
     expect(
-      (await r1.post(url).send({ decision: 'REJECT', note: '补充说明', revision: 1 })).status,
+      (await r1.post(url).send({ decision: 'REJECT', note: '请补充说明材料', revision: 1 })).status,
     ).toBe(200);
     const re = await apply(u, {
       ...APPLY,
@@ -407,10 +412,14 @@ describe('06 REQ-002 审核绑定申请版本', () => {
     });
     expect(re.body.revision).toBe(2);
     // r2 迟到的“通过”仍针对版本 1
-    const stale = await r2.post(url).send({ decision: 'APPROVE', revision: 1 });
+    const stale = await r2
+      .post(url)
+      .send({ decision: 'APPROVE', note: '审核通过同意', revision: 1 });
     expect(stale.status).toBe(409);
     expect((await u.agent.get('/api/v1/users/me')).body.roles).toEqual(['USER']);
-    expect((await r2.post(url).send({ decision: 'APPROVE', revision: 2 })).status).toBe(200);
+    expect(
+      (await r2.post(url).send({ decision: 'APPROVE', note: '审核通过同意', revision: 2 })).status,
+    ).toBe(200);
     expect((await u.agent.get('/api/v1/users/me')).body.roles).toEqual(['USER', 'DEVELOPER']);
     // 缺少版本号是参数错误
     expect((await r2.post(url).send({ decision: 'APPROVE' })).status).toBe(400);

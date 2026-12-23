@@ -11,12 +11,20 @@ import {
   type WorkflowControlJobData,
   type WorkflowDefinition,
 } from '@agent-studio/contracts';
-import { createPrismaClient, type Prisma, resetDatabase, runs } from '@agent-studio/database';
+import {
+  acceptance,
+  createPrismaClient,
+  type Prisma,
+  reconciliations,
+  resetDatabase,
+  runs,
+} from '@agent-studio/database';
 import { ingestArtifacts } from '../src/execution/artifacts';
 import { markUncertain } from '../src/execution/finalize';
 import type { ExecDeps } from '../src/execution/deps';
 import { dispatchNode } from '../src/execution/dispatch';
 import { advanceWorkflow } from '../src/execution/orchestrator';
+import { applyReconcile } from '../src/execution/reconcile';
 import { recoverOnce } from '../src/execution/recovery';
 import {
   acceptTemplate,
@@ -659,26 +667,16 @@ describe('15 REQ-004.03 失败语义', () => {
   it('R2-I02：其他分支结果不明（Run UNKNOWN_OUTCOME）时，已成功调用的产物继续入库，Run 保持结果不明与冻结', async () => {
     const a = await publishAgent(db, stub.base, { capabilities: CAPS });
     const ids = await acceptTemplate(db, a, parallel());
-    stub.set((req) => ({
-      status: 200,
-      json: {
-        protocolVersion: 'marketplace-http-v1',
-        invocationId: req.body!.invocationId,
-        status: 'SUCCEEDED',
-        output: {
-          text: 'q 结果',
-          artifacts: [
-            { type: 'image', mimeType: 'image/png', url: `${fileBase}/cat.png`, name: 'cat.png' },
-          ],
-        },
-      },
-    }));
+    // 分支 p 的调用真实地转为结果不明（18 起：Run 收尾按节点状态判断，结果不明的节点保持未终态）
+    stub.set((req) =>
+      nodeOf(req) === 'p' ? { ...syncOk(req, 'p'), delayMs: 800 } : withImage(req, 'q 结果'),
+    );
     await advanceWorkflow(deps, ids.runId);
+    const hanging = dispatchNode(deps, ids.nodes.p!);
+    await waitInv(ids.nodes.p!, 'SENT');
     expect(await dispatchNode(deps, ids.nodes.q!)).toBe('processing');
-    await db.$transaction(async (tx) => {
-      const r = await runs.lockRun(tx, ids.runId);
-      await runs.markUnknown(tx, r!, { errorCode: 'AGENT_TIMEOUT', message: '分支 p 结果不明' });
-    });
+    await uncertainNow(ids.runId, ids.nodes.p!, 'p');
+    await hanging;
     expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe(
       'UNKNOWN_OUTCOME',
     );
@@ -1459,5 +1457,366 @@ describe('15 REQ-004.02 产物引用', () => {
         JOB_LIMITS.attachmentUrlTtlMs,
       ),
     ).toBe(true);
+  });
+});
+
+describe('18 DES-003 模板任务的未知结果核对', () => {
+  const reconcile = async (
+    nodeRunId: string,
+    resolution: 'succeeded' | 'failed',
+    externalTaskId?: string,
+  ) => {
+    const inv = await db.agentInvocation.findUniqueOrThrow({ where: { nodeRunId } });
+    const actor = await db.user.create({
+      data: {
+        email: `adm-${Date.now()}-${Math.random()}@example.com`,
+        passwordHash: 'x',
+        nickname: 'a',
+      },
+    });
+    return db.$transaction((tx) =>
+      reconciliations.requestReconcile(tx, {
+        invocationId: inv.id,
+        resolution,
+        evidence: '服务方书面确认',
+        reason: '人工核对',
+        externalTaskId: externalTaskId ?? null,
+        actorId: actor.id,
+      }),
+    );
+  };
+  /** p ∥ q：q 成功，p 结果不明（j 停止派发） */
+  async function parallelUnknown() {
+    const a = await publishAgent(db, stub.base, { capabilities: CAPS });
+    const ids = await acceptTemplate(db, a, parallel());
+    stub.set((req) =>
+      nodeOf(req) === 'p' ? { ...syncOk(req, 'p'), delayMs: 800 } : syncOk(req, 'q 结果'),
+    );
+    await advanceWorkflow(deps, ids.runId);
+    const hanging = dispatchNode(deps, ids.nodes.p!);
+    await waitInv(ids.nodes.p!, 'SENT');
+    expect(await dispatchNode(deps, ids.nodes.q!)).toBe('succeeded');
+    await uncertainNow(ids.runId, ids.nodes.p!, 'p');
+    await hanging;
+    await drive();
+    const ns = await nodesOf(ids.runId);
+    expect([ns.p!.status, ns.q!.status, ns.j!.status]).toEqual([
+      'RUNNING',
+      'SUCCEEDED',
+      'CANCELLED',
+    ]);
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe(
+      'UNKNOWN_OUTCOME',
+    );
+    return ids;
+  }
+
+  it('判定失败：节点失败，Run 失败、已交付节点进入部分交付待验收，冻结保留', async () => {
+    const ids = await parallelUnknown();
+    await reconcile(ids.nodes.p!, 'failed');
+    await drive();
+    const ns = await nodesOf(ids.runId);
+    expect(ns.p).toMatchObject({ status: 'FAILED', errorCode: 'RECONCILED_FAILED' });
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe('FAILED');
+    expect(await db.job.findUniqueOrThrow({ where: { id: ids.jobId } })).toMatchObject({
+      status: 'REVIEWING',
+      partialDelivery: true,
+    });
+    expect((await db.creditHold.findUniqueOrThrow({ where: { id: ids.holdId } })).status).toBe(
+      'HELD',
+    );
+    await expectContiguousSeq(ids.runId);
+  });
+
+  it('服务不支持状态查询（同步服务）：判定成功的核对被拒绝，调用保持结果不明', async () => {
+    const ids = await parallelUnknown();
+    const r = await reconcile(ids.nodes.p!, 'succeeded', 'task_p');
+    expect(await applyReconcile(deps, r.reconciliation.id)).toBe('rejected');
+    const rec = await db.invocationReconciliation.findUniqueOrThrow({
+      where: { id: r.reconciliation.id },
+    });
+    expect(rec.status).toBe('REJECTED');
+    expect(rec.rejectReason).toMatch(/未能查到成功结果/);
+    expect((await nodesOf(ids.runId)).p!.invocation!.status).toBe('UNKNOWN');
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe(
+      'UNKNOWN_OUTCOME',
+    );
+  });
+
+  it('最后一个节点结果不明、核对查到成功：必需节点全部成功 → Run 成功、任务待验收（非部分交付）', async () => {
+    const a = await publishAgent(db, stub.base, { capabilities: CAPS });
+    const ids = await acceptTemplate(db, a, chain());
+    stub.set((req) =>
+      nodeOf(req) === 'a' ? syncOk(req, 'a 文案') : { ...syncOk(req, 'b'), delayMs: 800 },
+    );
+    await advanceWorkflow(deps, ids.runId);
+    expect(await dispatchNode(deps, ids.nodes.a!)).toBe('succeeded');
+    await advanceWorkflow(deps, ids.runId);
+    const hanging = dispatchNode(deps, ids.nodes.b!);
+    await waitInv(ids.nodes.b!, 'SENT');
+    await uncertainNow(ids.runId, ids.nodes.b!, 'b');
+    await hanging;
+    const r = await reconcile(ids.nodes.b!, 'succeeded', 'task_b');
+    // 服务方状态查询（注入网关）返回成功
+    const queried: string[] = [];
+    const withStatus: ExecDeps = {
+      ...deps,
+      gateway: {
+        ...deps.gateway,
+        queryStatus: async (p: { externalTaskId: string }) => {
+          queried.push(p.externalTaskId);
+          return { kind: 'succeeded', output: { text: 'b 结果', artifacts: [] }, simulated: null };
+        },
+      } as unknown as ExecDeps['gateway'],
+    };
+    expect(await applyReconcile(withStatus, r.reconciliation.id)).toBe('applied');
+    expect(queried).toEqual(['task_b']);
+    await drive();
+    const ns = await nodesOf(ids.runId);
+    expect([ns.a!.status, ns.b!.status]).toEqual(['SUCCEEDED', 'SUCCEEDED']);
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe('SUCCEEDED');
+    expect(await db.job.findUniqueOrThrow({ where: { id: ids.jobId } })).toMatchObject({
+      status: 'REVIEWING',
+      partialDelivery: false,
+    });
+    await expectContiguousSeq(ids.runId);
+  });
+
+  /** 注入网关：状态查询返回成功（同步测试服务不支持查询） */
+  const succeededGateway = (text: string): ExecDeps => ({
+    ...deps,
+    gateway: {
+      ...deps.gateway,
+      queryStatus: async () => ({
+        kind: 'succeeded',
+        output: { text, artifacts: [] },
+        simulated: null,
+      }),
+    } as unknown as ExecDeps['gateway'],
+  });
+  const requestCancel = (runId: string) =>
+    db.$transaction(async (tx) => {
+      const run = (await runs.lockRun(tx, runId))!;
+      expect(
+        await runs.transition(tx, 'run', run.id, 'CANCEL_REQUESTED', {
+          cancelRequestedAt: new Date(),
+        }),
+      ).toBe(true);
+    });
+
+  it('CR S-02：取消中节点结果不明、核对查到成功（已有交付节点）：该节点不计入交付，只按已交付节点结算与发放奖励', async () => {
+    const a = await publishAgent(db, stub.base, { capabilities: CAPS });
+    const ids = await acceptTemplate(db, a, parallel());
+    stub.set((req) =>
+      nodeOf(req) === 'p' ? { ...syncOk(req, 'p'), delayMs: 800 } : syncOk(req, 'q 结果'),
+    );
+    await advanceWorkflow(deps, ids.runId);
+    const hanging = dispatchNode(deps, ids.nodes.p!);
+    await waitInv(ids.nodes.p!, 'SENT');
+    expect(await dispatchNode(deps, ids.nodes.q!)).toBe('succeeded');
+    await requestCancel(ids.runId);
+    await uncertainNow(ids.runId, ids.nodes.p!, 'p');
+    await hanging;
+    const run = await db.run.findUniqueOrThrow({ where: { id: ids.runId } });
+    expect(run).toMatchObject({ status: 'UNKNOWN_OUTCOME', errorCode: 'AGENT_NETWORK_ERROR' });
+
+    const r = await reconcile(ids.nodes.p!, 'succeeded', 'task_p');
+    expect(await applyReconcile(succeededGateway('p 迟到结果'), r.reconciliation.id)).toBe(
+      'applied',
+    );
+    await drive();
+    const ns = await nodesOf(ids.runId);
+    expect(ns.p).toMatchObject({ status: 'CANCELLED', errorCode: 'RESULT_AFTER_CANCEL' });
+    expect(ns.q!.status).toBe('SUCCEEDED');
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe('CANCELLED');
+    expect(await db.job.findUniqueOrThrow({ where: { id: ids.jobId } })).toMatchObject({
+      status: 'REVIEWING',
+      partialDelivery: true,
+    });
+
+    // 验收结算：只有 q 计入（结算明细与奖励）
+    const quoteId = (await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).quoteId!;
+    // 测试库没有种子数据：补上报价引用的平台费规则（部分交付按规则重算平台费）
+    const { feeRuleVersion } = await db.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    await db.platformFeeRule.upsert({
+      where: { version: feeRuleVersion },
+      create: { version: feeRuleVersion, rateBps: 1000, minCredits: 0 },
+      update: {},
+    });
+    const s = await acceptance.settlementOf(db, { id: ids.runId, quoteId });
+    expect(s.delivered.map((i) => i.nodeKey)).toEqual(['q']);
+    const qItem = s.items.find((i) => i.nodeKey === 'q')!;
+    const pItem = s.items.find((i) => i.nodeKey === 'p')!;
+    const settled = await db.$transaction(async (tx) => {
+      const job = (await acceptance.lockJob(tx, ids.jobId))!;
+      return acceptance.settleReview(tx, job, { caseStatus: 'ACCEPTED' });
+    });
+    expect(settled.settledCredits).toBe(s.total);
+    const rewarded = await db.developerRewardLedger.findMany({ select: { quoteItemId: true } });
+    expect(rewarded.map((x) => x.quoteItemId)).toEqual([qItem.quoteItemId]);
+    expect(rewarded.map((x) => x.quoteItemId)).not.toContain(pItem.quoteItemId);
+    await expectContiguousSeq(ids.runId);
+  });
+
+  it('CR S-02：取消中节点结果不明、核对查到成功（没有其他交付节点）：任务取消、冻结全部释放，不进入部分交付', async () => {
+    const a = await publishAgent(db, stub.base, { capabilities: CAPS });
+    const ids = await acceptTemplate(db, a, chain());
+    stub.set((req) => ({ ...syncOk(req, 'a'), delayMs: 800 }));
+    await advanceWorkflow(deps, ids.runId);
+    const hanging = dispatchNode(deps, ids.nodes.a!);
+    await waitInv(ids.nodes.a!, 'SENT');
+    await requestCancel(ids.runId);
+    await uncertainNow(ids.runId, ids.nodes.a!, 'a');
+    await hanging;
+    const r = await reconcile(ids.nodes.a!, 'succeeded', 'task_a');
+    expect(await applyReconcile(succeededGateway('a 迟到结果'), r.reconciliation.id)).toBe(
+      'applied',
+    );
+    await drive();
+    const ns = await nodesOf(ids.runId);
+    expect(ns.a!.status).toBe('CANCELLED');
+    expect(ns.b!.status).not.toBe('SUCCEEDED');
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe('CANCELLED');
+    expect(await db.job.findUniqueOrThrow({ where: { id: ids.jobId } })).toMatchObject({
+      status: 'CANCELLED',
+      partialDelivery: false,
+    });
+    expect(await db.creditHold.findUniqueOrThrow({ where: { id: ids.holdId } })).toMatchObject({
+      status: 'RELEASED',
+      consumed: 0,
+    });
+    await expectContiguousSeq(ids.runId);
+  });
+
+  /** 测试库没有种子数据：补上报价引用的平台费规则（部分交付按规则重算平台费） */
+  async function feeRuleFor(runId: string) {
+    const quoteId = (await db.run.findUniqueOrThrow({ where: { id: runId } })).quoteId!;
+    const { feeRuleVersion } = await db.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    await db.platformFeeRule.upsert({
+      where: { version: feeRuleVersion },
+      create: { version: feeRuleVersion, rateBps: 1000, minCredits: 0 },
+      update: {},
+    });
+    return quoteId;
+  }
+
+  it('R2-S01：工作流超时停止（非用户取消）转结果不明：核对 p 成功、q 失败 → 按失败收尾，p 进入部分交付并结算、发放奖励', async () => {
+    const a = await publishAgent(db, stub.base, { capabilities: CAPS });
+    const ids = await acceptTemplate(db, a, parallel(), { maxMs: 1500 });
+    stub.set(() => ({ status: 503, json: {} }));
+    await advanceWorkflow(deps, ids.runId);
+    expect(await dispatchNode(deps, ids.nodes.p!)).toBe('retry');
+    expect(await dispatchNode(deps, ids.nodes.q!)).toBe('retry');
+    await sleep(1600);
+    expect(await advanceWorkflow(deps, ids.runId)).toBe('unknown');
+    expect(await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).toMatchObject({
+      status: 'UNKNOWN_OUTCOME',
+      errorCode: 'WORKFLOW_OUTCOME_UNKNOWN',
+      cancelRequestedAt: null,
+    });
+
+    const rp = await reconcile(ids.nodes.p!, 'succeeded', 'task_p');
+    expect(await applyReconcile(succeededGateway('p 结果'), rp.reconciliation.id)).toBe('applied');
+    await reconcile(ids.nodes.q!, 'failed');
+    await drive();
+    const ns = await nodesOf(ids.runId);
+    expect([ns.p!.status, ns.q!.status]).toEqual(['SUCCEEDED', 'FAILED']);
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe('FAILED');
+    expect(await db.job.findUniqueOrThrow({ where: { id: ids.jobId } })).toMatchObject({
+      status: 'REVIEWING',
+      partialDelivery: true,
+    });
+    const quoteId = await feeRuleFor(ids.runId);
+    const st = await acceptance.settlementOf(db, { id: ids.runId, quoteId });
+    expect(st.delivered.map((i) => i.nodeKey)).toEqual(['p']);
+    const settled = await db.$transaction(async (tx) =>
+      acceptance.settleReview(tx, (await acceptance.lockJob(tx, ids.jobId))!, {
+        caseStatus: 'ACCEPTED',
+      }),
+    );
+    expect(settled.settledCredits).toBe(st.total);
+    expect(settled.settledCredits).toBeGreaterThan(0);
+    expect(
+      (await db.developerRewardLedger.findMany({ select: { quoteItemId: true } })).map(
+        (x) => x.quoteItemId,
+      ),
+    ).toEqual([st.delivered[0]!.quoteItemId]);
+    await expectContiguousSeq(ids.runId);
+  });
+
+  /**
+   * R2-S03：取消时 q 产物入库中、p 调用仍在途。入库分支立即按取消关闭（不等 p），
+   * p 随后结果不明，核对（成功或失败）后 Run 按取消收尾、冻结全部释放。
+   * legacy=true：模拟修复前留下的状态（产物已作废、节点仍开放），由恢复器补投入库收口。
+   */
+  async function cancelWhileIngesting(resolution: 'succeeded' | 'failed', legacy = false) {
+    const a = await publishAgent(db, stub.base, { capabilities: CAPS });
+    const ids = await acceptTemplate(db, a, parallel());
+    stub.set((req) =>
+      nodeOf(req) === 'q' ? withImage(req, 'q 结果') : { ...syncOk(req, 'p'), delayMs: 800 },
+    );
+    await advanceWorkflow(deps, ids.runId);
+    const hanging = dispatchNode(deps, ids.nodes.p!);
+    await waitInv(ids.nodes.p!, 'SENT');
+    expect(await dispatchNode(deps, ids.nodes.q!)).toBe('processing');
+    await requestCancel(ids.runId);
+    if (legacy) {
+      await db.artifact.updateMany({
+        where: { nodeRunId: ids.nodes.q! },
+        data: { scanStatus: 'REJECTED', rejectCode: 'NODE_CLOSED', leaseUntil: null },
+      });
+    } else {
+      expect(await ingestArtifacts(deps, ids.nodes.q!)).toBe('cancelled');
+      const q = (await nodesOf(ids.runId)).q!;
+      expect(q).toMatchObject({ status: 'CANCELLED', errorCode: 'RESULT_AFTER_CANCEL' });
+      // p 仍在途：Run 暂不能收尾
+      expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe(
+        'CANCEL_REQUESTED',
+      );
+    }
+    await uncertainNow(ids.runId, ids.nodes.p!, 'p');
+    await hanging;
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe(
+      'UNKNOWN_OUTCOME',
+    );
+    if (resolution === 'succeeded') {
+      const r = await reconcile(ids.nodes.p!, 'succeeded', 'task_p');
+      expect(await applyReconcile(succeededGateway('p 迟到'), r.reconciliation.id)).toBe('applied');
+    } else await reconcile(ids.nodes.p!, 'failed');
+    if (legacy) {
+      // 修复前的状态：q 仍开放，Run 停在结果不明；恢复器补投入库后收口
+      expect((await nodesOf(ids.runId)).q!.status).toBe('RUNNING');
+      await db.$executeRaw`UPDATE node_runs SET updated_at = now() - interval '1 hour' WHERE id = ${ids.nodes.q!}::uuid`;
+      // 原入库任务早已投递（遗留状态发生在很久以前）
+      await db.$executeRaw`UPDATE outbox_events SET status = 'SENT', created_at = now() - interval '1 hour' WHERE dedup_key LIKE ${`artifact:${ids.nodes.q!}%`}`;
+      expect((await recoverOnce(deps)).reingested).toBe(1);
+    }
+    await drive();
+    const ns = await nodesOf(ids.runId);
+    expect(ns.q!.status).toBe('CANCELLED');
+    expect(ns.p!.status).toBe(resolution === 'succeeded' ? 'CANCELLED' : 'FAILED');
+    expect((await db.run.findUniqueOrThrow({ where: { id: ids.runId } })).status).toBe('CANCELLED');
+    expect(await db.job.findUniqueOrThrow({ where: { id: ids.jobId } })).toMatchObject({
+      status: 'CANCELLED',
+      partialDelivery: false,
+    });
+    expect(await db.creditHold.findUniqueOrThrow({ where: { id: ids.holdId } })).toMatchObject({
+      status: 'RELEASED',
+      consumed: 0,
+    });
+    expect(await db.creditLedger.count({ where: { holdId: ids.holdId, type: 'RELEASE' } })).toBe(1);
+    await expectContiguousSeq(ids.runId);
+  }
+
+  it('R2-S03：取消时一个分支产物入库中、另一分支在途后结果不明 → 核对成功：Run 取消、冻结全部释放', async () => {
+    await cancelWhileIngesting('succeeded');
+  });
+
+  it('R2-S03：同上 → 核对失败：Run 取消、冻结全部释放', async () => {
+    await cancelWhileIngesting('failed');
+  });
+
+  it('R2-S03：修复前遗留的“产物已作废、节点仍开放”：恢复器补投入库收口，Run 取消、冻结释放', async () => {
+    await cancelWhileIngesting('failed', true);
   });
 });

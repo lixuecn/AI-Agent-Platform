@@ -324,6 +324,12 @@ async function reserveLedger(
   return { row, created: count === 1 };
 }
 
+/**
+ * 系统流水使用的业务键前缀（注册赠送、冻结、结算、释放、冲正）。管理员调整的业务键不得占用，
+ * 否则后续系统流水唯一冲突（冻结释放或结算回滚）、或冲正被误判为重放（18 CR S-04）。
+ */
+const SYSTEM_LEDGER_KEY = /^(signup|hold|settle|release|reversal):/i;
+
 /** 管理员调整（REQ-005.02，服务层）：单次绝对值有上限，扣减不能使余额为负；同一业务键只生效一次。 */
 export async function adjust(db: Db, input: AdjustInput): Promise<LedgerResult> {
   const { userId, delta, actorId, businessKey } = input;
@@ -334,6 +340,7 @@ export async function adjust(db: Db, input: AdjustInput): Promise<LedgerResult> 
     throw new CreditsError('ADJUST_LIMIT_EXCEEDED', `单次调整不能超过 ${max} 积分`);
   if (!reason) throw invalid('必须填写调整原因');
   if (!businessKey) throw invalid('业务键不能为空');
+  if (SYSTEM_LEDGER_KEY.test(businessKey)) throw invalid('业务键不能使用系统保留前缀');
   return inTransaction(db, async (tx) => {
     await assertAccount(tx, userId);
     const { row, created } = await reserveLedger(tx, {
@@ -387,7 +394,17 @@ export async function reverse(
       actorId: input.actorId,
       reason,
     });
-    if (!created) return { ledger: row, created: false };
+    if (!created) {
+      // 重放必须确实是对该流水的冲正：业务键被其他流水占用时不能假装已冲正（18 CR S-04）
+      if (
+        row.type !== 'REVERSAL' ||
+        row.reversalOf !== original.id ||
+        row.userId !== original.userId ||
+        row.deltaAvailable !== delta
+      )
+        throw new CreditsError('IDEMPOTENCY_CONFLICT', '冲正业务键已被其他流水占用');
+      return { ledger: row, created: false };
+    }
     if (delta < 0) await debitAvailable(tx, original.userId, -delta, false);
     else
       await tx.creditAccount.update({

@@ -10,5 +10,7 @@ import { JobsService } from './jobs.service.js';
   imports: [MatchingModule],
   controllers: [JobsController, RunsController, AttachmentsController],
   providers: [JobsService, JobsQueryService, AttachmentsService],
+  // 18：管理员受控取消
+  exports: [JobsService],
 })
 export class JobsModule {}

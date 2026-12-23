@@ -798,38 +798,54 @@ export class JobsService {
 
   // ───────────── 取消（REQ-009） ─────────────
 
-  async cancel(user: AuthUser, runId: string): Promise<{ runId: string; status: string }> {
+  /**
+   * 取消（REQ-009）。`admin`：18 管理员受控取消，跳过“本人任务”检查，其余规则相同；
+   * `admin.record` 在同一事务内记录领域审计（操作者、理由、前后状态），取消生效即有留痕（18 CR I-03）。
+   */
+  async cancel(
+    user: AuthUser,
+    runId: string,
+    opts: {
+      admin?: { record: (tx: TransactionClient, from: string, to: string) => Promise<void> };
+    } = {},
+  ): Promise<{ runId: string; status: string }> {
     const status = await this.db.$transaction(async (tx) => {
       const run = await runs.lockRun(tx, runId);
-      if (!run || run.ownerId !== user.id) throw notFound();
-      switch (run.status) {
-        case 'QUEUED':
-        case 'RETRY_WAIT':
-          // 此前尝试可能已被执行时转为结果不明（冻结保持），不按未交付释放（CR 第 2 轮 B-01）
-          return (await runs.cancelRun(tx, run)) ?? run.status;
-        case 'RUNNING':
-        case 'WAITING_EXTERNAL':
-          await runs.transition(tx, 'run', run.id, 'CANCEL_REQUESTED', {
-            cancelRequestedAt: new Date(),
-          });
-          await runs.appendRunEvent(tx, run.id, 'run.cancel_requested', {
-            message:
-              run.status === 'WAITING_EXTERNAL'
-                ? '已停止后续调度；服务方可能仍在执行，结果核对完成后取消'
-                : '已停止后续调度，等待进行中的请求结束',
-          });
-          return 'CANCEL_REQUESTED';
-        case 'CANCEL_REQUESTED':
-          return run.status;
-        default:
-          throw new AppException(
-            ErrorCode.INVALID_STATE,
-            run.status === 'UNKNOWN_OUTCOME' ? '结果待核对的任务不能取消' : '任务已结束，不能取消',
-          );
-      }
+      if (!run || (!opts.admin && run.ownerId !== user.id)) throw notFound();
+      const to = await this.cancelLocked(tx, run);
+      await opts.admin?.record(tx, run.status, to);
+      return to;
     });
     await this.notify(runId);
     return { runId, status };
+  }
+
+  private async cancelLocked(tx: TransactionClient, run: runs.LockedRun): Promise<string> {
+    switch (run.status) {
+      case 'QUEUED':
+      case 'RETRY_WAIT':
+        // 此前尝试可能已被执行时转为结果不明（冻结保持），不按未交付释放（CR 第 2 轮 B-01）
+        return (await runs.cancelRun(tx, run)) ?? run.status;
+      case 'RUNNING':
+      case 'WAITING_EXTERNAL':
+        await runs.transition(tx, 'run', run.id, 'CANCEL_REQUESTED', {
+          cancelRequestedAt: new Date(),
+        });
+        await runs.appendRunEvent(tx, run.id, 'run.cancel_requested', {
+          message:
+            run.status === 'WAITING_EXTERNAL'
+              ? '已停止后续调度；服务方可能仍在执行，结果核对完成后取消'
+              : '已停止后续调度，等待进行中的请求结束',
+        });
+        return 'CANCEL_REQUESTED';
+      case 'CANCEL_REQUESTED':
+        return run.status;
+      default:
+        throw new AppException(
+          ErrorCode.INVALID_STATE,
+          run.status === 'UNKNOWN_OUTCOME' ? '结果待核对的任务不能取消' : '任务已结束，不能取消',
+        );
+    }
   }
 
   /** 事件提交后发布通知（14 SSE 订阅）；失败不影响业务（客户端可按序号补拉）。 */

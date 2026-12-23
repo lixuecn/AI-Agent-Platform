@@ -18,6 +18,7 @@ const CASE: ReviewCaseView = {
   newRunId: null,
   createdAt: new Date().toISOString(),
   handledAt: null,
+  handlerNote: null,
 };
 
 const view = (o: Partial<AcceptanceView> = {}): AcceptanceView => ({
@@ -312,5 +313,29 @@ describe('16 CR 第 2–4 轮：验收面板', () => {
       runId: 'r1',
       heldCredits: 110,
     });
+  });
+});
+
+describe('18 REQ-007 人工处理意见', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('处理单经平台人工处理后，用户在验收面板看到处理结果与意见', async () => {
+    const done = view({
+      canAccept: false,
+      canReject: false,
+      case: {
+        ...CASE,
+        kind: 'OVERDUE',
+        status: 'REFUNDED',
+        reason: null,
+        handledAt: new Date().toISOString(),
+        handlerNote: '服务方超期未交付，全额退还',
+      },
+    });
+    stubServer([done]);
+    renderPanel('r1', false);
+    const alert = await screen.findByTestId('review-case');
+    expect(alert).toHaveTextContent('人工处理：全额退还');
+    expect(alert).toHaveTextContent('平台处理意见：服务方超期未交付，全额退还');
   });
 });

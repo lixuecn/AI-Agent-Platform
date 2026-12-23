@@ -246,6 +246,7 @@ export function AcceptancePanel({
               <Flex vertical gap={4}>
                 {v.case.reason && <span>拒绝原因：{v.case.reason}</span>}
                 {v.case.expectation && <span>期望结果：{v.case.expectation}</span>}
+                {v.case.handlerNote && <span>平台处理意见：{v.case.handlerNote}</span>}
                 {v.case.status === 'MANUAL' && (
                   <span>
                     平台将人工处理（重做、按交付结算或全额退还），处理前冻结积分保持不变。

@@ -17,3 +17,4 @@ export * as rewards from './repositories/rewards';
 export * as runs from './repositories/runs';
 export * as workflows from './repositories/workflows';
 export * as acceptance from './repositories/acceptance';
+export * as reconciliations from './repositories/reconciliations';

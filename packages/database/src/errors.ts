@@ -23,7 +23,7 @@ export class CreditsError extends Error {
   }
 }
 
-/** 验收、重做与评价的领域错误（16）。api 将 code 映射为统一错误响应。 */
+/** 验收、重做与评价（16）及未知结果核对（18）的领域错误。api 将 code 映射为统一错误响应。 */
 export type AcceptanceErrorCode = 'NOT_FOUND' | 'INVALID_STATE' | 'CONFLICT' | 'FORBIDDEN';
 
 export class AcceptanceError extends Error {

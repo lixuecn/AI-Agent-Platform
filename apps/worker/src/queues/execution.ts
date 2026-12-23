@@ -6,6 +6,7 @@ import {
   type ArtifactIngestJobData,
   type DispatchJobData,
   QueueName,
+  type ReconcileJobData,
   type RecoveryJobData,
   type StatusJobData,
   type WorkflowControlJobData,
@@ -15,6 +16,7 @@ import { dispatchNode } from '../execution/dispatch.js';
 import { advanceWorkflow } from '../execution/orchestrator.js';
 import type { ExecDeps } from '../execution/deps.js';
 import { RECOVERY_TICK_MS, recoverOnce } from '../execution/recovery.js';
+import { applyReconcile } from '../execution/reconcile.js';
 import { pollInvocation } from '../execution/status.js';
 import { startOutboxLoop } from '../outbox/dispatcher.js';
 
@@ -97,9 +99,23 @@ export async function startExecution(
     closers.push({ name: 'agent-dispatch-worker', close: () => w.close() });
   }
   if (o.statusConcurrency > 0) {
-    const w = new Worker<StatusJobData>(
+    const w = new Worker<StatusJobData | ReconcileJobData>(
       QueueName.AGENT_STATUS,
       async (job) => {
+        // 18：判定成功的核对，向服务方查询一次结果
+        if (job.data.kind === 'reconcile') {
+          const { reconciliationId } = job.data;
+          const r = await applyReconcile(deps, reconciliationId);
+          logger.info({ reconciliationId, result: r }, 'reconcile processed');
+          if (r !== 'skipped') {
+            const rec = await deps.db.invocationReconciliation.findUnique({
+              where: { id: reconciliationId },
+              select: { runId: true },
+            });
+            if (rec) await notifyRuns([rec.runId]);
+          }
+          return;
+        }
         const r = await pollInvocation(deps, job.data.invocationId, job.data.pollNo);
         logger.debug(
           { invocationId: job.data.invocationId, pollNo: job.data.pollNo, result: r },

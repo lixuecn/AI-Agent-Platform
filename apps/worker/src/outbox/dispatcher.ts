@@ -15,6 +15,8 @@ export const TOPIC_QUEUE: Record<OutboxTopic, string> = {
   'artifact-ingest': QueueName.ARTIFACT_INGEST,
   settlement: QueueName.SETTLEMENT,
   'workflow-control': QueueName.WORKFLOW_CONTROL,
+  // 18：核对查询与状态查询同属向服务方查询结果，共用队列与并发
+  'invocation-reconcile': QueueName.AGENT_STATUS,
 };
 
 /**

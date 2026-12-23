@@ -158,10 +158,8 @@ export async function ingestArtifacts(deps: IngestDeps, nodeRunId: string): Prom
           await discardPending(tx, nodeRunId);
           return { kept: false, result: 'skipped' as const };
         }
-        if (run.status === 'CANCEL_REQUESTED') {
-          await discardPending(tx, nodeRunId);
-          await runs.cancelRun(tx, run);
-          return { kept: false, result: 'cancelled' as const };
+        if (cancelling(run)) {
+          return { kept: false, result: await closeCancelledNode(tx, run, node) };
         }
         const { count } = await tx.artifact.updateMany({
           where: { id: a.id, scanStatus: 'PENDING', attempts: version },
@@ -203,23 +201,27 @@ export async function ingestArtifacts(deps: IngestDeps, nodeRunId: string): Prom
 async function gateOf(deps: IngestDeps, node: NodeRef): Promise<'open' | IngestResult> {
   const cur = await deps.db.nodeRun.findUnique({
     where: { id: node.id },
-    select: { status: true, run: { select: { status: true, workflowVersionId: true } } },
+    select: {
+      status: true,
+      run: { select: { status: true, workflowVersionId: true, cancelRequestedAt: true } },
+    },
   });
   if (!cur || !OPEN_NODE.includes(cur.status)) {
     await discardPending(deps.db, node.id);
     return 'skipped';
   }
   if (INGESTING_RUN.includes(cur.run.status)) return 'open';
-  // 模板任务因其他分支结果不明转为 UNKNOWN_OUTCOME：已成功调用的产物继续入库，保留交付证据与节点检查点；
-  // Run 保持结果不明与冻结，编排器不会再启动新节点（R2-I02）
-  if (cur.run.status === 'UNKNOWN_OUTCOME' && cur.run.workflowVersionId) return 'open';
+  // 结果不明的 Run：已成功调用的产物继续入库，保留交付证据与节点检查点，入库完成后按 18 收尾规则决定 Run。
+  // - 模板任务因其他分支结果不明（R2-I02）：Run 保持结果不明与冻结，编排器不会再启动新节点；
+  // - 单服务任务：只有核对成功（18）后才会出现
+  // 因用户取消转入结果不明的 Run 与“已请求取消”相同：不再入库，节点按取消关闭（第 2 轮 R2-S03）
+  if (cur.run.status === 'UNKNOWN_OUTCOME' && !cur.run.cancelRequestedAt) return 'open';
   const r = await deps.db.$transaction(async (tx) => {
     const run = await runs.lockRun(tx, node.runId);
     if (!run) return 'skipped' as const;
+    if (cancelling(run)) return closeCancelledNode(tx, run, node);
     await discardPending(tx, node.id);
-    if (run.status !== 'CANCEL_REQUESTED') return 'skipped' as const;
-    await runs.cancelRun(tx, run);
-    return 'cancelled' as const;
+    return 'skipped' as const;
   });
   await deps.notify?.(node.runId);
   return r;
@@ -244,6 +246,9 @@ async function completeInTx(tx: Tx, run: runs.LockedRun, node: NodeRef): Promise
     _count: true,
   });
   const of = (s: string) => counts.find((c) => c.scanStatus === s)?._count ?? 0;
+  // 取消请求之后才完成的节点不计入交付（与 finalize 一致）；此前因取消被作废产物、仍未关闭的节点也在这里收口
+  // （恢复器补投入库时走到这里，R2-S03）
+  if (cancelling(run)) return closeCancelledNode(tx, run, node);
   if (of('PENDING') > 0) return 'pending';
   if (of('REJECTED') > 0) return 'skipped';
   const ok = await runs.transition(tx, 'nodeRun', node.id, 'SUCCEEDED', { finishedAt: new Date() });
@@ -252,12 +257,42 @@ async function completeInTx(tx: Tx, run: runs.LockedRun, node: NodeRef): Promise
     nodeId: node.nodeKey,
     count: of('CLEAN'),
   });
-  if (run.status === 'CANCEL_REQUESTED') {
-    await runs.cancelRun(tx, run);
-    return 'cancelled';
-  }
   await runs.afterNodeSucceeded(tx, run, node.id);
   return 'succeeded';
+}
+
+/** 已请求取消，或因用户取消转入结果不明（18 核对中） */
+const cancelling = (run: runs.LockedRun) =>
+  run.status === 'CANCEL_REQUESTED' || runs.isCancelOutcome(run);
+
+/**
+ * 取消期间入库中的节点（调用方持有 Run 行锁）：剩余产物作废，节点本身立即按取消关闭并记事件——
+ * 即使其他分支仍有在途调用、Run 暂不能收尾，也不留下开放节点（第 2 轮 R2-S03：否则其他分支核对完成后
+ * Run 因该节点开放而永远停在结果不明、冻结不释放）。随后已请求取消的按 13 规则尝试收尾，
+ * 因取消结果不明的按 18 收尾规则。
+ */
+async function closeCancelledNode(
+  tx: Tx,
+  run: runs.LockedRun,
+  node: NodeRef,
+): Promise<IngestResult> {
+  await discardPending(tx, node.id);
+  const message = '已取消，产物未入库，不计入交付';
+  if (
+    await runs.transition(tx, 'nodeRun', node.id, 'CANCELLED', {
+      finishedAt: new Date(),
+      errorCode: 'RESULT_AFTER_CANCEL',
+      errorMessage: message,
+    })
+  )
+    await runs.appendRunEvent(tx, run.id, 'node.cancelled', {
+      nodeId: node.nodeKey,
+      errorCode: 'RESULT_AFTER_CANCEL',
+      message,
+    });
+  if (run.status === 'CANCEL_REQUESTED') await runs.cancelRun(tx, run);
+  else await runs.settleUnknownRun(tx, run);
+  return 'cancelled';
 }
 
 /**
@@ -288,10 +323,7 @@ async function reject(
     await discardPending(tx, node.id);
     const n = await tx.nodeRun.findUnique({ where: { id: node.id }, select: { status: true } });
     if (!n || !OPEN_NODE.includes(n.status)) return 'skipped' as const;
-    if (run.status === 'CANCEL_REQUESTED') {
-      await runs.cancelRun(tx, run);
-      return 'cancelled' as const;
-    }
+    if (cancelling(run)) return closeCancelledNode(tx, run, node);
     await runs.failNode(tx, run, node, { errorCode: 'ARTIFACT_REJECTED', message });
     return 'rejected' as const;
   });

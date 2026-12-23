@@ -301,13 +301,28 @@ export class DevelopersService {
       await tx.$executeRaw`
         UPDATE users SET roles = array_remove(roles, 'DEVELOPER'::"Role"), updated_at = now()
         WHERE id = ${row.userId}::uuid`;
+      // 18 REQ-002.02：撤销后其已发布的 Agent 自动暂停（可执行判定本就因开发者身份失效而拒绝；
+      // 重新通过后由开发者自行恢复）。草稿并发控制基于 draftRevision，不受影响
+      const paused = await tx.agent.updateMany({
+        where: { developerId: row.userId, status: 'PUBLISHED' },
+        data: { status: 'PAUSED', pausedAt: new Date() },
+      });
+      // 已禁用的已发布服务：解除禁用后应回到暂停而不是发布（CR I-05）
+      const pausedDisabled = await tx.agent.updateMany({
+        where: { developerId: row.userId, status: 'DISABLED', disabledFromStatus: 'PUBLISHED' },
+        data: { disabledFromStatus: 'PAUSED', pausedAt: new Date() },
+      });
       await this.audit.record(
         {
           actorId: actor.id,
           action: 'developer.revoke',
           resourceType: 'developer_profile',
           resourceId: id,
-          metadata: { userId: row.userId, reason },
+          metadata: {
+            userId: row.userId,
+            reason,
+            pausedAgents: paused.count + pausedDisabled.count,
+          },
         },
         tx,
       );

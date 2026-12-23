@@ -122,7 +122,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     expect(queue.body.nextCursor).toBeNull();
     const ok = await reviewer
       .post(`/api/v1/admin/agents/${agent.id}/approve`)
-      .send({ draftRevision: agent.draftRevision, reviewRound: 1, note: '通过' });
+      .send({ draftRevision: agent.draftRevision, reviewRound: 1, note: '审核通过同意' });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     expect(ok.body).toEqual({ version: 1 });
 
@@ -132,7 +132,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
       draftStatus: 'CLEAN',
       currentVersion: 1,
       visibility: 'public',
-      reviewNote: '通过',
+      reviewNote: '审核通过同意',
     });
     expect(detail.versions[0]).toMatchObject({
       version: 1,
@@ -203,9 +203,13 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     const dev = await developer(app, 'perm@example.com');
     const agent = await submitted(dev);
     const url = `/api/v1/admin/agents/${agent.id}/approve`;
-    expect((await dev.post(url).send({ draftRevision: 1, reviewRound: 1 })).status).toBe(403);
+    expect(
+      (await dev.post(url).send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' })).status,
+    ).toBe(403);
     const op = await withRoles(app, 'op@example.com', ['USER', 'OPERATOR']);
-    expect((await op.post(url).send({ draftRevision: 1, reviewRound: 1 })).status).toBe(403);
+    expect(
+      (await op.post(url).send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' })).status,
+    ).toBe(403);
 
     const rvDev = await developer(app, 'rvdev@example.com');
     await prismaOf(app).user.update({
@@ -217,13 +221,19 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
       (
         await rvDev
           .post(`/api/v1/admin/agents/${own.id}/approve`)
-          .send({ draftRevision: 1, reviewRound: 1 })
+          .send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' })
       ).status,
     ).toBe(403);
 
     const reviewer = await withRoles(app, 'rv2@example.com', ['USER', 'REVIEWER']);
-    expect((await reviewer.post(url).send({ draftRevision: 99, reviewRound: 1 })).status).toBe(409);
-    expect((await reviewer.post(url).send({ draftRevision: 1, reviewRound: 2 })).status).toBe(409);
+    expect(
+      (await reviewer.post(url).send({ draftRevision: 99, reviewRound: 1, note: '审核通过同意' }))
+        .status,
+    ).toBe(409);
+    expect(
+      (await reviewer.post(url).send({ draftRevision: 1, reviewRound: 2, note: '审核通过同意' }))
+        .status,
+    ).toBe(409);
     expect((await reviewer.post(url).send({ draftRevision: 1 })).status).toBe(400);
   });
 
@@ -234,8 +244,8 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     const r2 = await withRoles(app, 'c2@example.com', ['USER', 'REVIEWER']);
     const seen = { draftRevision: 1, reviewRound: 1 };
     const [approve, reject] = await Promise.all([
-      r1.post(`/api/v1/admin/agents/${agent.id}/approve`).send(seen),
-      r2.post(`/api/v1/admin/agents/${agent.id}/reject`).send({ ...seen, note: '不行' }),
+      r1.post(`/api/v1/admin/agents/${agent.id}/approve`).send({ ...seen, note: '审核通过同意' }),
+      r2.post(`/api/v1/admin/agents/${agent.id}/reject`).send({ ...seen, note: '描述不符合要求' }),
     ]);
     const prisma = prismaOf(app);
     const row = await prisma.agent.findUniqueOrThrow({ where: { id: agent.id } });
@@ -264,7 +274,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
       (
         await r1
           .post(`${adminUrl}/reject`)
-          .send({ draftRevision: 1, reviewRound: 1, note: '再看看' })
+          .send({ draftRevision: 1, reviewRound: 1, note: '需要再看一下' })
       ).status,
     ).toBe(204);
     const again = await dev
@@ -277,12 +287,20 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     });
     // r2 页面停留在第 1 轮
     expect(
-      (await r2.post(`${adminUrl}/approve`).send({ draftRevision: 1, reviewRound: 1 })).status,
+      (
+        await r2
+          .post(`${adminUrl}/approve`)
+          .send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' })
+      ).status,
     ).toBe(409);
     const queue = (await r2.agent.get('/api/v1/admin/agents/review-queue')).body.items;
     expect(queue[0]).toMatchObject({ id: agent.id, draftRevision: 1, reviewRound: 2 });
     expect(
-      (await r2.post(`${adminUrl}/approve`).send({ draftRevision: 1, reviewRound: 2 })).status,
+      (
+        await r2
+          .post(`${adminUrl}/approve`)
+          .send({ draftRevision: 1, reviewRound: 2, note: '审核通过同意' })
+      ).status,
     ).toBe(200);
   });
 
@@ -295,7 +313,8 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     const c = await submitted(devC, { ...COMPLETE_DRAFT, name: 'C' });
     const admin = await withRoles(app, 'qadm@example.com', ['USER', 'ADMIN']);
     expect(
-      (await admin.post(`/api/v1/admin/agents/${a.id}/disable`).send({ reason: '风险' })).status,
+      (await admin.post(`/api/v1/admin/agents/${a.id}/disable`).send({ reason: '存在安全风险' }))
+        .status,
     ).toBe(204);
     const ids = (body: { items: { id: string }[] }) => body.items.map((i) => i.id);
     const q = '/api/v1/admin/agents/review-queue';
@@ -305,7 +324,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     const p2 = (await admin.agent.get(`${q}?limit=1&cursor=${p1.nextCursor}`)).body;
     expect([ids(p2), p2.nextCursor]).toEqual([[c.id], null]);
     expect((await admin.agent.get(`${q}?limit=0`)).status).toBe(400);
-    await admin.post(`/api/v1/admin/agents/${a.id}/enable`);
+    await admin.post(`/api/v1/admin/agents/${a.id}/enable`).send({ reason: '恢复上架测试' });
     expect(ids((await admin.agent.get(q)).body)).toEqual([a.id, b.id, c.id]);
   });
 
@@ -316,8 +335,14 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     const url = `/api/v1/admin/agents/${agent.id}/approve`;
     const ports = app.get(PublishPrerequisites);
     vi.spyOn(ports, 'credentialRef').mockResolvedValueOnce(null);
-    expect((await reviewer.post(url).send({ draftRevision: 1, reviewRound: 1 })).status).toBe(409);
-    expect((await reviewer.post(url).send({ draftRevision: 1, reviewRound: 1 })).status).toBe(200);
+    expect(
+      (await reviewer.post(url).send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' }))
+        .status,
+    ).toBe(409);
+    expect(
+      (await reviewer.post(url).send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' }))
+        .status,
+    ).toBe(200);
     const v = await prismaOf(app).agentVersion.findFirstOrThrow({ where: { agentId: agent.id } });
     const credential = await prismaOf(app).agentCredential.findUniqueOrThrow({
       where: { agentId: agent.id },
@@ -337,7 +362,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     vi.spyOn(target, 'validatePartial').mockImplementationOnce(async (d) => {
       const res = await reviewer
         .post(`/api/v1/admin/agents/${agent.id}/approve`)
-        .send({ draftRevision: 1, reviewRound: 1 });
+        .send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' });
       expect(res.status).toBe(200);
       return original(d);
     });
@@ -385,7 +410,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     const reviewer = await withRoles(app, 'rv3@example.com', ['USER', 'REVIEWER']);
     await reviewer
       .post(`/api/v1/admin/agents/${agent.id}/approve`)
-      .send({ draftRevision: 1, reviewRound: 1 });
+      .send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' });
     const prisma = prismaOf(app);
     const v1 = await prisma.agentVersion.findFirstOrThrow({
       where: { agentId: agent.id, version: 1 },
@@ -447,7 +472,7 @@ describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
     });
     await reviewer
       .post(`/api/v1/admin/agents/${agent.id}/approve`)
-      .send({ draftRevision: 3, reviewRound: 2 });
+      .send({ draftRevision: 3, reviewRound: 2, note: '审核通过同意' });
     const versions = await prisma.agentVersion.findMany({
       where: { agentId: agent.id },
       orderBy: { version: 'asc' },
@@ -477,7 +502,7 @@ describe('07 REQ-005 暂停、恢复与禁用', () => {
     const reviewer = await withRoles(app, `rv-${email}`, ['USER', 'REVIEWER']);
     await reviewer
       .post(`/api/v1/admin/agents/${agent.id}/approve`)
-      .send({ draftRevision: 1, reviewRound: 1 });
+      .send({ draftRevision: 1, reviewRound: 1, note: '审核通过同意' });
     return { dev, id: agent.id };
   }
 
@@ -501,7 +526,9 @@ describe('07 REQ-005 暂停、恢复与禁用', () => {
     const reviewer = await withRoles(app, 'rv-dis@example.com', ['USER', 'REVIEWER']);
     const admin = await withRoles(app, 'adm-dis@example.com', ['USER', 'ADMIN']);
     const adminUrl = `/api/v1/admin/agents/${id}`;
-    expect((await reviewer.post(`${adminUrl}/disable`).send({ reason: '风险' })).status).toBe(403);
+    expect(
+      (await reviewer.post(`${adminUrl}/disable`).send({ reason: '存在安全风险' })).status,
+    ).toBe(403);
     expect((await admin.post(`${adminUrl}/disable`).send({ reason: '涉嫌违规内容' })).status).toBe(
       204,
     );
@@ -515,10 +542,15 @@ describe('07 REQ-005 暂停、恢复与禁用', () => {
     expect((await dev.patch(url).send({ draftRevision: 1, draft: { name: 'x' } })).status).toBe(
       409,
     );
-    expect((await admin.post(`${adminUrl}/disable`).send({ reason: '再次' })).status).toBe(409);
+    expect((await admin.post(`${adminUrl}/disable`).send({ reason: '再次禁用测试' })).status).toBe(
+      409,
+    );
 
     expect((await reviewer.post(`${adminUrl}/enable`)).status).toBe(403);
-    expect((await admin.post(`${adminUrl}/enable`)).status).toBe(204);
+    expect((await admin.post(`${adminUrl}/enable`).send({ reason: '短' })).status).toBe(400);
+    expect((await admin.post(`${adminUrl}/enable`).send({ reason: '复核后解除禁用' })).status).toBe(
+      204,
+    );
     expect((await dev.agent.get(url)).body).toMatchObject({
       status: 'PAUSED',
       disabledReason: null,

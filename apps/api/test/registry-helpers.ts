@@ -137,11 +137,11 @@ export async function publishViaApi(
   const id = created.body.id as string;
   const sub = await dev.post(`/api/v1/developer/agents/${id}/publish`).send({ draftRevision: 1 });
   if (sub.status !== 200) throw new Error(`提交失败：${JSON.stringify(sub.body)}`);
-  const ok = await (
-    await reviewerOf(app)
-  )
-    .post(`/api/v1/admin/agents/${id}/approve`)
-    .send({ draftRevision: sub.body.draftRevision, reviewRound: sub.body.reviewRound });
+  const ok = await (await reviewerOf(app)).post(`/api/v1/admin/agents/${id}/approve`).send({
+    draftRevision: sub.body.draftRevision,
+    reviewRound: sub.body.reviewRound,
+    note: '审核通过同意',
+  });
   if (ok.status !== 200) throw new Error(`批准失败：${JSON.stringify(ok.body)}`);
   return id;
 }

@@ -131,8 +131,8 @@ export class CreditsService {
         ...input,
         maxAbs: this.env.CREDITS_ADMIN_ADJUST_MAX,
       });
-      // 同一业务键的重试不重复写审计
-      if (!created) return row;
+      // 同一业务键的重试不重复写审计；created 交给管理接口标记重放（18 第 2 轮 R2-I02）
+      if (!created) return { ledger: row, created };
       await this.audit.record(
         {
           actorId: input.actorId,
@@ -143,7 +143,7 @@ export class CreditsService {
         },
         tx,
       );
-      return row;
+      return { ledger: row, created };
     });
   }
 }

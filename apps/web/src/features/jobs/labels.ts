@@ -83,6 +83,7 @@ export const EVENT_LABELS: Record<RunEventType, string> = {
   'job.rejected': '成果被拒绝',
   'job.closed': '人工处理：全额退还',
   'job.redo': '已重做，新的执行已开始',
+  'invocation.reconciled': '人工核对结果',
 };
 
 export const HOLD_STATUS_LABELS: Record<string, string> = {

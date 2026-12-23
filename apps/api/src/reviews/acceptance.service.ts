@@ -61,6 +61,8 @@ export function caseView(c: ReviewCase): ReviewCaseView {
     newRunId: c.newRunId,
     createdAt: c.createdAt.toISOString(),
     handledAt: c.handledAt?.toISOString() ?? null,
+    // 人工处理（MANUAL → 结算/退还/重做）时平台写入的处理意见；用户验收与拒绝不写 note
+    handlerNote: c.handledBy ? c.note : null,
   };
 }
 

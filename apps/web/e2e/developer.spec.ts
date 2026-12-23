@@ -72,7 +72,7 @@ test('普通用户申请 → 审核通过 → 刷新后看到开发者导航与�
   await fillApplication(page, name, '提供文案、代码、图片三类 Agent 服务');
   await expect(page.getByTestId('developer-status')).toContainText('申请审核中');
 
-  await reviewAs(await myProfile(page), { decision: 'APPROVE' });
+  await reviewAs(await myProfile(page), { decision: 'APPROVE', note: '审核通过同意' });
 
   await page.reload();
   await expect(nav.getByRole('link', { name: '开发者中心' })).toBeVisible();
@@ -161,7 +161,7 @@ async function approvedDeveloperViaApi(
     headers: { [CSRF_HEADER]: csrf },
   });
   expect(res.status(), await res.text()).toBe(201);
-  await reviewAs(await myProfile(page), { decision: 'APPROVE' });
+  await reviewAs(await myProfile(page), { decision: 'APPROVE', note: '审核通过同意' });
   return email;
 }
 
