@@ -20,6 +20,8 @@ const connKey = (userId: string) => `sse:conn:${userId}`;
 const CONN_TTL_MS = 60_000;
 /** 连续读取失败这么多次后关闭连接（客户端会重连并补齐） */
 const MAX_PUMP_FAILURES = 3;
+/** 会话复核与事件读取独立计数，避免正常补拉掩盖持续的鉴权查询故障。 */
+const MAX_SESSION_FAILURES = 3;
 
 /** 解析续传位置：Last-Event-ID 优先，其次 after；缺省从头开始。非法值 400。 */
 export function parseCursor(lastEventId: unknown, after: unknown): number {
@@ -205,25 +207,35 @@ export class RunStreamService {
       })();
     };
 
+    let sessionFailures = 0;
+    let checkingSession = false;
     const heartbeat = async () => {
       if (closed) return;
+      // 上一轮查询仍未完成时不叠加请求，连续错过复核也要关闭。
+      if (checkingSession) {
+        if (++sessionFailures >= MAX_SESSION_FAILURES) close();
+        return;
+      }
+      checkingSession = true;
       // 会话复核（CR I-09）：退出、过期、账户停用后不再推送（只读查询，不续期会话）
-      const s = await this.db.session
-        .findUnique({
+      try {
+        const s = await this.db.session.findUnique({
           where: { id: user.sessionId },
           select: { expiresAt: true, user: { select: { id: true, status: true } } },
-        })
-        .catch(() => undefined);
-      // 用户行在会话与关联读取之间被删除时，关联为 null：同样按会话失效关闭（18 回归发现）
-      if (
-        s === null ||
-        (s &&
-          (!s.user ||
-            s.expiresAt.getTime() <= Date.now() ||
-            s.user.status !== 'ACTIVE' ||
-            s.user.id !== userId))
-      )
-        return close();
+        });
+        if (
+          !s?.user ||
+          s.expiresAt.getTime() <= Date.now() ||
+          s.user.status !== 'ACTIVE' ||
+          s.user.id !== userId
+        )
+          return close();
+        sessionFailures = 0;
+      } catch {
+        if (++sessionFailures >= MAX_SESSION_FAILURES) return close();
+      } finally {
+        checkingSession = false;
+      }
       if (!(await write(': ping\n\n'))) return;
       if (!(await this.renew(userId, connId))) {
         // 登记丢失后重新登记时超过上限（CR 第 2 轮 I-02）：关闭本连接；页面重连时按上限返回 429 并退避

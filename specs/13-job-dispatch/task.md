@@ -69,4 +69,4 @@
 
 ## 后续事项（来自其他目录）
 
-- [ ] **取消后迟到结果文本的口径**（与 [16](../16-acceptance-reviews/task.md) 共同确定）：取消后收到的结果节点记 CANCELLED（`RESULT_AFTER_CANCEL`），但 outputText 仍保存并在执行面板展示——用户是否可读、是否构成收费边界需要明确。来源：[18](../18-admin-console/task.md) 第一批 CR 第 2 轮。
+- [x] **取消后迟到的正文**。Run 快照只返回 SUCCEEDED 节点的正文。RESULT_AFTER_CANCEL 的正文留在数据库，接口返回 null，入库中的正文也暂不展示。取消前已成功的子节点仍可查看。来源为 [18](../18-admin-console/task.md) 的后续事项，见[回归证据](design.md#后续修复验收)。

@@ -24,8 +24,7 @@ import type {
   AdminRunSummary,
   AdminUserDetail,
   AdminUserView,
-  AgentDetailView,
-  AgentReviewExtras,
+  AdminAgentDetail,
   AgentSummaryView,
   CreditLedgerEntry,
   CursorPage,
@@ -182,9 +181,7 @@ export type ReviewQueueItem = AgentSummaryView & {
   draftRevision: number;
   reviewRound: number;
 };
-export type AdminAgentDetail = AgentDetailView &
-  AgentReviewExtras & { otherOwnershipClaims: number };
-
+export type { AdminAgentDetail } from '@agent-studio/contracts';
 export const useReviewQueue = () =>
   useCursorList<ReviewQueueItem>('agents', '/admin/agents/review-queue', {});
 

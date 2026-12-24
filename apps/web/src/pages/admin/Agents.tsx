@@ -55,15 +55,6 @@ interface Snapshot {
   reviewRound: number;
 }
 
-const hostOf = (url: unknown) => {
-  if (typeof url !== 'string') return '—';
-  try {
-    return new URL(url).host;
-  } catch {
-    return '—';
-  }
-};
-
 /** 只读 JSON（React 文本节点渲染，已转义） */
 function JsonBlock({ value }: { value: unknown }) {
   return (
@@ -95,30 +86,30 @@ function ReviewMaterials({ a }: { a: AdminAgentDetail }) {
             {own.text}
           </Tag>
         </Descriptions.Item>
-        <Descriptions.Item label="健康检查主机">{hostOf(a.draft.healthUrl)}</Descriptions.Item>
+        <Descriptions.Item label="健康检查主机">{a.healthHost ?? '—'}</Descriptions.Item>
       </Descriptions>
       <Descriptions column={1} size="small" bordered title="服务信息">
         <Descriptions.Item label="ID">
           <ShortId id={a.id} />
         </Descriptions.Item>
-        <Descriptions.Item label="描述">{a.draft.description ?? '—'}</Descriptions.Item>
-        <Descriptions.Item label="分类">{a.draft.category ?? '—'}</Descriptions.Item>
+        <Descriptions.Item label="描述">{a.materials.description ?? '—'}</Descriptions.Item>
+        <Descriptions.Item label="分类">{a.materials.category ?? '—'}</Descriptions.Item>
         <Descriptions.Item label="能力">
           <Space wrap data-testid="review-capabilities">
-            {(a.draft.capabilityIds ?? []).map((c) => (
+            {(a.materials.capabilityIds ?? []).map((c) => (
               <Tag key={c}>{c}</Tag>
             ))}
           </Space>
         </Descriptions.Item>
         <Descriptions.Item label="协议 / 模式">
-          {a.draft.protocolVersion ?? '—'} · {a.draft.executionMode ?? '—'}
+          {a.materials.protocolVersion ?? '—'} · {a.materials.executionMode ?? '—'}
         </Descriptions.Item>
         <Descriptions.Item label="报价">
-          {a.draft.priceMode === 'free' ? '免费' : `${a.draft.priceCredits ?? '—'} 积分`}
+          {a.materials.priceMode === 'free' ? '免费' : `${a.materials.priceCredits ?? '—'} 积分`}
         </Descriptions.Item>
         <Descriptions.Item label="数据声明">
-          {a.draft.dataPolicy ?? '—'}
-          {a.draft.dataPolicyNote ? `（${a.draft.dataPolicyNote}）` : ''}
+          {a.materials.dataPolicy ?? '—'}
+          {a.materials.dataPolicyNote ? `（${a.materials.dataPolicyNote}）` : ''}
         </Descriptions.Item>
         <Descriptions.Item label="草稿版本 / 审核轮次">
           {a.draftRevision} / {a.reviewRound}
@@ -130,11 +121,11 @@ function ReviewMaterials({ a }: { a: AdminAgentDetail }) {
       </Descriptions>
       <Card size="small" title="输入 Schema">
         <div data-testid="review-input-schema">
-          <JsonBlock value={a.draft.inputSchema} />
+          <JsonBlock value={a.materials.inputSchema} />
         </div>
       </Card>
       <Card size="small" title="输出 Schema">
-        <JsonBlock value={a.draft.outputSchema} />
+        <JsonBlock value={a.materials.outputSchema} />
       </Card>
     </Flex>
   );

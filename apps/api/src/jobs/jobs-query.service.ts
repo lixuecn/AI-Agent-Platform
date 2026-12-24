@@ -273,7 +273,8 @@ export class JobsQueryService {
           agentName: nameOf(av.snapshot, av.agent.name),
           version: av.version,
           status: n.status as NodeRunStatus,
-          outputText: n.outputText,
+          // 以节点交付为准：取消后的迟到正文仅作内部记录，取消前成功的子成果仍可验收。
+          outputText: n.status === 'SUCCEEDED' ? n.outputText : null,
           // 只列已入库（CLEAN）的产物；服务方的原始描述（地址、未清洗的名称）不对用户展示（14 CR I-08）
           artifacts: run.artifacts
             .filter((a) => a.nodeRun.nodeKey === n.nodeKey)

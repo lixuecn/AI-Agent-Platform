@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   IDEMPOTENCY_HEADER,
   JOB_LIMITS,
@@ -427,6 +427,35 @@ describe('14 CR 第 1 轮回归：连接管理与断档', () => {
     for (const x of streams) x.close();
   });
 
+  it('会话复核连续失败三次关闭并清理登记，期间成功则重新计数', async () => {
+    const svc = app.get(RunStreamService);
+    svc.heartbeatMs = 150;
+    svc.fallbackPollMs = 50;
+    const { runId } = await acceptedRun();
+    const session = await db().session.findFirstOrThrow({
+      where: { userId: user.userId },
+      include: { user: true },
+    });
+    const stream = await open(user, `/api/v1/runs/${runId}/events`);
+    const failure = new Error('会话数据库不可用');
+    const lookup = vi
+      .spyOn(db().session, 'findUnique')
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce(session)
+      .mockRejectedValue(failure);
+    try {
+      await vi.waitFor(() => expect(stream.isEnded()).toBe(true), { timeout: 4000 });
+      expect(lookup).toHaveBeenCalledTimes(6);
+      await vi.waitFor(async () =>
+        expect(await redisOf(app).zcard(`sse:conn:${user.userId}`)).toBe(0),
+      );
+    } finally {
+      lookup.mockRestore();
+      stream.close();
+    }
+  });
+
   it('I-09：会话失效（退出登录）后，已建立的事件流在下一次心跳时关闭', async () => {
     const svc = app.get(RunStreamService);
     svc.heartbeatMs = 150;
@@ -525,6 +554,40 @@ describe('14 REQ-003 / REQ-005 快照与产物交付', () => {
     const rejected = await mk(3, 'REJECTED');
     return { ...r, png, md, pending, rejected, storage };
   }
+
+  it('取消后迟到的正文仅内部留存，未完成入库也不可提前读取', async () => {
+    const { runId, node } = await acceptedRun();
+    const path = `/api/v1/runs/${runId}`;
+    const outputText = '仅内部保留的迟到结果';
+    await db().nodeRun.update({ where: { id: node.id }, data: { status: 'RUNNING', outputText } });
+    expect((await user.agent.get(path).expect(200)).body.nodes[0].outputText).toBeNull();
+    await db().run.update({ where: { id: runId }, data: { status: 'CANCELLED' } });
+    await db().nodeRun.update({
+      where: { id: node.id },
+      data: { status: 'CANCELLED', errorCode: 'RESULT_AFTER_CANCEL' },
+    });
+    const snap = await user.agent.get(path).expect(200);
+    expect(snap.body.nodes[0]).toMatchObject({
+      status: 'CANCELLED',
+      errorCode: 'RESULT_AFTER_CANCEL',
+      outputText: null,
+    });
+    expect(snap.text).not.toContain(outputText);
+    expect((await db().nodeRun.findUniqueOrThrow({ where: { id: node.id } })).outputText).toBe(
+      outputText,
+    );
+  });
+
+  it('Run 取消前已成功的子成果仍可读取', async () => {
+    const { runId, node } = await acceptedRun();
+    const path = `/api/v1/runs/${runId}`;
+    await db().nodeRun.update({
+      where: { id: node.id },
+      data: { status: 'SUCCEEDED', errorCode: null, outputText: '已交付正文' },
+    });
+    await db().run.update({ where: { id: runId }, data: { status: 'CANCELLED' } });
+    expect((await user.agent.get(path).expect(200)).body.nodes[0].outputText).toBe('已交付正文');
+  });
 
   it('列表只返回 owner 的 CLEAN 产物，字段白名单（不含来源地址与存储键）；快照含 lastSeq 与产物', async () => {
     const r = await withArtifacts();

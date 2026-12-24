@@ -9,7 +9,7 @@ import {
   agentReviewSchema,
   agentRevisionSchema,
   type AgentDetailView,
-  type AgentReviewExtras,
+  type AdminAgentDetail,
   type AgentSummaryView,
   type CapabilityView,
   createAgentSchema,
@@ -19,7 +19,7 @@ import type { AuthUser } from '../auth/auth.types.js';
 import { AdminAction, AdminRead } from '../admin/admin-action.js';
 import { CurrentUser, Public, Roles } from '../auth/decorators.js';
 import { ZodBody, ZodQuery } from '../common/zod-validation.pipe.js';
-import { hostnameOf, VerificationService } from '../verification/verification.service.js';
+import { VerificationService } from '../verification/verification.service.js';
 import { RegistryService } from './registry.service.js';
 
 const uuid = new ParseUUIDPipe();
@@ -113,15 +113,14 @@ export class AgentReviewController {
   async detail(
     @CurrentUser() user: AuthUser,
     @Param('id', uuid) id: string,
-  ): Promise<AgentDetailView & AgentReviewExtras & { otherOwnershipClaims: number }> {
-    const detail = await this.registry.detail(user, id, true);
-    const host = hostnameOf(detail.draft.executeUrl);
-    const developerId = await this.registry.developerOf(id);
+  ): Promise<AdminAgentDetail> {
+    const detail = await this.registry.reviewDetail(user, id);
+    const { host } = detail.ownership;
     return {
       ...detail,
-      // 18：与当前发布版本的差异、最近一次接口测试
-      ...(await this.registry.reviewExtras(id)),
-      otherOwnershipClaims: host ? await this.verification.otherClaims(host, developerId) : 0,
+      otherOwnershipClaims: host
+        ? await this.verification.otherClaims(host, detail.developer.id)
+        : 0,
     };
   }
 

@@ -124,3 +124,8 @@
 
 1. Schema 驱动表单：自研轻量渲染（不引入 JSON Schema 表单库），复杂结构用 JSON 编辑器（假设，已按此实现）。
 2. 见 requirements.md 待确认项。
+
+## 后续修复验收
+
+- [x] **取消后迟到的正文**。Run 快照只返回 SUCCEEDED 节点的正文。RESULT_AFTER_CANCEL 的正文留在数据库，接口返回 null，入库中的正文也暂不展示。取消前已成功的子节点仍可查看。
+- 2026-12-23 API 集成测试 `delivery.int-spec.ts`、`jobs-api.int-spec.ts` 和两组 acceptance 用例共 56 项通过。Worker 的 `reconcile.int-spec.ts` 和 `workflow-run.int-spec.ts` 按 `取消|R2-S03` 筛选，15 项通过，44 项未运行，覆盖核对成功后释放冻结及部分交付结算。

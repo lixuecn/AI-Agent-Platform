@@ -1,5 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RegistryService } from '../src/registry/registry.service.js';
 import { staff } from './admin-fixtures.js';
 import { createTestApp, prismaOf, resetState } from './helpers.js';
 import {
@@ -55,6 +56,24 @@ describe('18 REQ-003 Agent 审核详情', () => {
     // 测试针对旧草稿：已过期
     stubPrerequisites(app, { test: { passed: true, at: new Date(), draftRevision: rev - 1 } });
     const res = await s.admin.agent.get(`/api/v1/admin/agents/${id}`).expect(200);
+    expect(res.body).not.toHaveProperty('draft');
+    expect(res.body).not.toHaveProperty('versions');
+    expect(res.body.healthHost).toBe('agent.example.com');
+    expect(res.body.materials).toMatchObject({
+      description: '根据描述生成高清图片',
+      priceCredits: 120,
+      capabilityIds: COMPLETE_DRAFT.capabilityIds,
+    });
+    for (const url of [
+      COMPLETE_DRAFT.executeUrl,
+      COMPLETE_DRAFT.healthUrl,
+      COMPLETE_DRAFT.statusUrlTemplate,
+    ]) {
+      expect(res.text).not.toContain(url);
+    }
+    const owner = await dev.agent.get(`/api/v1/developer/agents/${id}`).expect(200);
+    expect(owner.body.draft.executeUrl).toBe(COMPLETE_DRAFT.executeUrl);
+    expect(owner.body.versions[0].snapshot.priceCredits).toBe(100);
     expect(res.body.reviewDiff).toEqual({
       baseVersion: 1,
       changedFields: ['description', 'priceCredits'],
@@ -95,6 +114,31 @@ describe('18 REQ-002 开发者处置', () => {
         where: { action: 'developer.revoke', resourceId: profile.id },
       }),
     ).toMatchObject({ metadata: { pausedAgents: 1 } });
+  });
+
+  it('恢复请求已通过身份守卫，管理员在恢复写入前撤销资格：服务仍暂停且无恢复审计', async () => {
+    const dev = await developer(app, `rev-resume-${Date.now()}@example.com`);
+    const id = await publishViaApi(app, dev);
+    const url = `/api/v1/developer/agents/${id}`;
+    await dev.post(`${url}/pause`).expect(200);
+    const profile = await db().developerProfile.findUniqueOrThrow({
+      where: { userId: dev.userId },
+    });
+    const service = app.get(RegistryService);
+    const resume = service.resume.bind(service);
+    // 固定并发顺序，让已通过守卫的请求携带撤销前的身份继续执行。
+    vi.spyOn(service, 'resume').mockImplementationOnce(async (user, agentId) => {
+      await s.admin
+        .post(`/api/v1/admin/developer-applications/${profile.id}/revoke`)
+        .send({ reason: '违反平台规则' })
+        .expect(200);
+      return resume(user, agentId);
+    });
+    await dev.post(`${url}/resume`).expect(409);
+    expect((await db().agent.findUniqueOrThrow({ where: { id } })).status).toBe('PAUSED');
+    expect(await db().auditLog.count({ where: { action: 'agent.resume', resourceId: id } })).toBe(
+      0,
+    );
   });
 
   it('R2-I01：撤销与首次发布审核并发（多次）：结束后开发者已撤销则其服务不处于已发布', async () => {

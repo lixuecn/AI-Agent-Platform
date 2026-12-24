@@ -143,19 +143,19 @@ R3-I01、R3-I02 通过，R3-A01、R3-A02 测试补强有效；无严重、一般
 
 ### 后续事项
 
-> 2026-12-23 未完成的 9 项已同步写入去处目录 task.md 的「后续事项（来自其他目录）」：07（2 项）、13 / 16（1 项）、14（1 项）、26（5 项）。
+> 2026-12-23 登记 9 项，已完成 4 项（07 两项、13 / 16 共一项、14 一项），剩余 5 项在 [26](../26-analytics-admin-ops/task.md#后续事项来自其他目录) 跟进。
 
 - 平台结果列表（`platformOutcomeInvocationIds`）按 `(created_at, id)` 排序加派生分类，缺少对应索引；用真实规模数据跑 `EXPLAIN (ANALYZE, BUFFERS)` 评估部分索引与原始状态预过滤（第二批 R2-A02）。去处：[26](../26-analytics-admin-ops/task.md)。
-- 审核详情接口仍返回完整草稿与历史版本快照，可收敛为专用审核 DTO（第二批第 2 轮后续）。去处：[07](../07-agent-registry/task.md)。
-- 事件流心跳数据库查询持续异常时的关闭条件（第二批第 2 轮后续）。去处：[14](../14-realtime-artifacts/task.md)。
+- [x] [07](../07-agent-registry/design.md#后续修复验收) 审核接口改用专用 DTO，不返回完整草稿或历史快照。
+- [x] [14](../14-realtime-artifacts/design.md#后续修复验收) 会话复核连续失败三次关闭连接。
 - 核对跟踪只在管理后台布局挂载时工作，整页刷新或离开后台后不再跟踪；大量核对中条目时每条独立轮询、无并发限制（第二批第 3 轮后续）。去处：[26](../26-analytics-admin-ops/task.md)（按实际积压量评估批量查询或提升到登录态布局）。
 - 核对跟踪补自动化用例：连续 500 直到停止、`500 → 500 → PENDING → 500` 验证退避序列与计数归零（第二批 R4-A01）。去处：[26](../26-analytics-admin-ops/task.md)（与核对跟踪的批量化一并处理）。
 - 健康总览按 Agent 并行调用 `metricsSummary`、举报列表读取入选评价的全部举报：改为数据库侧聚合与每组限量（CR A-03）。去处：[26 分析与运营后台](../26-analytics-admin-ops/task.md)。
 - ~~权限矩阵测试扩展为逐接口（含详情与全部 POST）的完整角色矩阵（CR A-01）~~。第二批已补：`admin-access.int-spec.ts` 逐接口矩阵（32 个接口 × 4 角色 + 未登录），并以应用注册的路由表核对矩阵覆盖全部 `/admin` 接口。
-- 取消后保留为记录的迟到结果文本（节点 CANCELLED 但 outputText 仍保存并在执行面板展示）用户是否可读、是否构成收费边界（第 2 轮）。去处：[13](../13-job-dispatch/task.md) / [16](../16-acceptance-reviews/task.md) 明确口径。
+- [x] [13](../13-job-dispatch/design.md#后续修复验收) / [16](../16-acceptance-reviews/design.md#后续修复验收) 取消后迟到的正文只留内部记录，不交付、不计费。
 - ~~`since` 是否也作用于当前状态类告警~~。第二批已定：不作用（当前状态类问题未解除就一直显示），页面注明；`admin-ops.int-spec.ts` 断言起点设在未来时投递失败告警仍显示。
 - 核对补投扫描在大规模积压下的执行计划与索引评估（第 2 轮）。去处：[26](../26-analytics-admin-ops/task.md)。
 - ~~核对补投扫描超过 100 条积压的回归测试（R3-A01）~~。第二批已补：worker `reconcile-rollback.int-spec.ts`（101 条，前 100 条有近期投递，第 101 条被补投）。
 - ~~`finishReconcile` 返回 false 时整体回滚的注入测试（R3-A02）~~。第二批已补：worker `reconcile-rollback.int-spec.ts`（模块替换注入：真实条件更新已写入后报告失败，断言业务与核对记录都未提交；认领到期后重新生效）。
-- 开发者自主恢复（resume）在事务外检查身份，与撤销并发时可能重新发布（第 3 轮，既有问题）。去处：[07](../07-agent-registry/task.md)，按 18 R2-I01 同样的锁顺序修复。
+- [x] [07](../07-agent-registry/design.md#后续修复验收) 恢复事务锁定开发者申请并复核资格。
 - ~~越权审计 Lua 窗口断言（定点复验建议 02）~~。第二批已补：`admin-access.int-spec.ts`（并发 6 个首次请求只写 1 条、键值与 TTL、计数不延长窗口、过期重新开窗、动作与操作者独立）。

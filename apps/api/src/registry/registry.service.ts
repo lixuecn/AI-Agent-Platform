@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   AGENT_DRAFT_DEFAULTS,
   type AgentDetailView,
-  type AgentReviewExtras,
+  type AdminAgentDetail,
   type AgentDraft,
   type AgentDraftInput,
   type AgentSummaryView,
@@ -193,11 +193,7 @@ export class RegistryService {
     };
   }
 
-  private async loadOwned(
-    user: Pick<AuthUser, 'id' | 'roles'>,
-    id: string,
-    allowReviewers = false,
-  ) {
+  private async loadOwned(user: Pick<AuthUser, 'id' | 'roles'>, id: string) {
     const row = await this.db.agent.findUnique({
       where: { id },
       include: {
@@ -206,26 +202,12 @@ export class RegistryService {
         healthState: HEALTH_SELECT,
       },
     });
-    return assertAccessible(
-      row ? Object.assign(row, { ownerId: row.developerId }) : null,
-      user,
-      allowReviewers ? AGENT_REVIEW_ROLES : [],
-    );
+    return assertAccessible(row ? Object.assign(row, { ownerId: row.developerId }) : null, user);
   }
 
-  async developerOf(id: string): Promise<string> {
-    const row = await this.db.agent.findUnique({ where: { id }, select: { developerId: true } });
-    if (!row) throw notFound();
-    return row.developerId;
-  }
-
-  /** 详情（本人；审核角色经管理接口访问）。附带当前未满足的提交前置条件。 */
-  async detail(
-    user: Pick<AuthUser, 'id' | 'roles'>,
-    id: string,
-    allowReviewers = false,
-  ): Promise<AgentDetailView> {
-    const row = await this.loadOwned(user, id, allowReviewers);
+  /** 开发者本人详情。附带当前未满足的提交前置条件。 */
+  async detail(user: Pick<AuthUser, 'id' | 'roles'>, id: string): Promise<AgentDetailView> {
+    const row = await this.loadOwned(user, id);
     const blockers = SUBMITTABLE_DRAFT.includes(row.draftStatus)
       ? await this.publishBlockers(row)
       : [];
@@ -236,12 +218,24 @@ export class RegistryService {
    * 审核附加信息（18 DES-002）：草稿（按发布时同一 schema 补齐默认值）与当前发布版本快照逐字段比较，
    * 键序无关；最近一次契约测试沿用发布前置条件的端口（含凭据是否仍为当前版本）。
    */
-  async reviewExtras(id: string): Promise<AgentReviewExtras> {
+  async reviewDetail(
+    user: AuthUser,
+    id: string,
+  ): Promise<Omit<AdminAgentDetail, 'otherOwnershipClaims'>> {
     const row = await this.db.agent.findUnique({
       where: { id },
       select: {
+        id: true,
+        name: true,
+        status: true,
+        draftStatus: true,
         draft: true,
         draftRevision: true,
+        reviewRound: true,
+        reviewNote: true,
+        disabledReason: true,
+        currentVersionId: true,
+        healthState: HEALTH_SELECT,
         developerId: true,
         developer: {
           select: { developerProfile: { select: { displayName: true, status: true } } },
@@ -250,6 +244,7 @@ export class RegistryService {
       },
     });
     if (!row) throw notFound();
+    assertAccessible({ ownerId: row.developerId }, user, AGENT_REVIEW_ROLES);
     const parsed = this.schemas.complete.safeParse(row.draft);
     const draft = (parsed.success ? parsed.data : row.draft) as Record<string, unknown>;
     const base = row.currentVersion;
@@ -262,7 +257,52 @@ export class RegistryService {
     const host = hostnameOf(draft.executeUrl);
     const test = await this.prerequisites.latestInterfaceTest(id, host);
     const profile = row.developer.developerProfile;
+    const blockers = SUBMITTABLE_DRAFT.includes(row.draftStatus)
+      ? await this.publishBlockers(row)
+      : [];
+    const {
+      description,
+      category,
+      capabilityIds,
+      protocolVersion,
+      executionMode,
+      priceMode,
+      priceCredits,
+      dataPolicy,
+      dataPolicyNote,
+      inputSchema,
+      outputSchema,
+      healthUrl,
+    } = row.draft as AgentDraftInput;
     return {
+      id,
+      name: row.name,
+      status: row.status,
+      draftStatus: row.draftStatus,
+      health:
+        row.healthState && row.healthState.agentVersionId === row.currentVersionId
+          ? row.healthState.status
+          : 'UNKNOWN',
+      currentVersion: base?.version ?? null,
+      draftRevision: row.draftRevision,
+      reviewRound: row.reviewRound,
+      reviewNote: row.reviewNote,
+      disabledReason: row.disabledReason,
+      healthHost: hostnameOf(healthUrl),
+      materials: {
+        description,
+        category,
+        capabilityIds,
+        protocolVersion,
+        executionMode,
+        priceMode,
+        priceCredits,
+        dataPolicy,
+        dataPolicyNote,
+        inputSchema,
+        outputSchema,
+      },
+      publishBlockers: blockers.map(({ code, message }) => ({ code, message })),
       developer: {
         id: row.developerId,
         displayName: profile?.displayName ?? null,
@@ -381,7 +421,7 @@ export class RegistryService {
   // ───────────── 提交审核（REQ-003.02） ─────────────
 
   private async publishBlockers(
-    row: AgentRow,
+    row: Pick<AgentRow, 'id' | 'developerId' | 'draft' | 'draftRevision'>,
     db: Tx | undefined = undefined,
   ): Promise<PublishCheckItem[]> {
     const items: PublishCheckItem[] = [];
@@ -736,7 +776,9 @@ export class RegistryService {
   async resume(user: AuthUser, id: string): Promise<AgentDetailView> {
     await this.loadOwned(user, id);
     await this.db.$transaction(async (tx) => {
-      await this.transition(tx, id, 'resume', { pausedAt: null });
+      // 与撤销同序：先锁开发者申请，再由条件更新锁住本人 Agent。
+      if (!(await this.lockDeveloperOf(tx, id))) throw conflict('开发者身份已失效，不能恢复服务');
+      await this.transition(tx, id, 'resume', { pausedAt: null }, { developerId: user.id });
       await this.audit.record(
         { actorId: user.id, action: 'agent.resume', resourceType: 'agent', resourceId: id },
         tx,

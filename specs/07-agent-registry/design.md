@@ -89,3 +89,12 @@
 1. 草稿存 JSON 还是拆列：已按 JSON + Zod 实现，发布版本拆出 protocol、mode、visibility、价格与能力。
 2. 见 requirements.md 待确认项。
 3. 生产模式拒绝所有 IP 字面量（含公网 IP），只允许公网域名：比 requirements 待确认项 3 的“拒绝私网地址”更严格，便于 08 做域名归属验证；如需支持公网 IP 再放宽。DNS 解析结果的私网检查由 08/09 出站时负责。
+
+## 后续修复验收
+
+- [x] 恢复与撤销按开发者申请、Agent 的顺序加锁。恢复事务通过 `lockDeveloperOf` 获取申请行共享锁，复核账号、角色及申请状态，再按所有者和暂停状态更新。撤销先提交时，已通过守卫的恢复请求返回 409。恢复先提交时，撤销事务随后暂停服务。
+- [x] 审核详情通过 `materials` 白名单返回服务说明、能力、协议、价格、数据声明和输入输出 Schema。执行与健康检查地址仅返回主机名。当前版本快照只用于服务端计算字段差异，不加载历史版本列表。开发者本人仍能查看草稿和版本快照。
+
+2026-12-23 运行 `pnpm --filter @agent-studio/api test:int admin-review registry-lifecycle registry-api verification admin-access`，51 项通过。`apps/api/test/admin-review.int-spec.ts` 固定守卫通过后撤销先提交的顺序，断言恢复失败、服务保持暂停且无恢复审计，并对比管理员与开发者详情的返回范围。contracts、api、web 类型检查和变更代码 ESLint 通过，api、web、worker 及依赖构建 10/10 通过。
+
+Playwright 运行 `admin.spec.ts` 和 `developer-agents.spec.ts`，Chromium 7/7 通过，覆盖管理员审核发布及开发者草稿操作。

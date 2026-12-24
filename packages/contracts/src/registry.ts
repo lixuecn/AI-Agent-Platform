@@ -829,3 +829,39 @@ export interface AgentDetailView extends AgentSummaryView {
   /** 当前未满足的提交审核前置条件；空数组表示可以提交。 */
   publishBlockers: PublishCheckItem[];
 }
+
+/** 审核只展示必要材料。地址仅提供主机名，不返回原始草稿或历史版本。 */
+export interface AdminAgentDetail
+  extends
+    AgentReviewExtras,
+    Pick<
+      AgentDetailView,
+      | 'id'
+      | 'name'
+      | 'status'
+      | 'draftStatus'
+      | 'health'
+      | 'currentVersion'
+      | 'draftRevision'
+      | 'reviewRound'
+      | 'reviewNote'
+      | 'disabledReason'
+    > {
+  materials: Pick<
+    AgentDraftInput,
+    | 'description'
+    | 'category'
+    | 'capabilityIds'
+    | 'protocolVersion'
+    | 'executionMode'
+    | 'priceMode'
+    | 'priceCredits'
+    | 'dataPolicy'
+    | 'dataPolicyNote'
+    | 'inputSchema'
+    | 'outputSchema'
+  >;
+  healthHost: string | null;
+  publishBlockers: Pick<PublishCheckItem, 'code' | 'message'>[];
+  otherOwnershipClaims: number;
+}
