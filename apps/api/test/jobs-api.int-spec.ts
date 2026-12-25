@@ -557,7 +557,18 @@ describe('13 REQ-003 附件', () => {
 
     const q = await quote(user, quoteBody(id, { attachmentIds: [up.body.id] }));
     expect(q.body.dataRecipients[0].attachments).toEqual([{ id: up.body.id, filename: 'a.png' }]);
-    expect((await createJob(user, q.body, 'att-key-0001')).status).toBe(202);
+    // AT-29 切换到另一家服务后，上一份报价的确认不能授权发送附件。
+    const changed = await quote(user, quoteBody(await agent(90), { attachmentIds: [up.body.id] }));
+    expect(changed.status).toBe(200);
+    const denied = await createJob(
+      user,
+      { quoteId: changed.body.quoteId, dataRecipients: q.body.dataRecipients },
+      'att-key-denied',
+    );
+    expect(denied.status).toBe(422);
+    expect(denied.body.code).toBe('DATA_CONSENT_MISMATCH');
+    expect((await get(url(up.body.id))).status).toBe(404);
+    expect((await createJob(user, changed.body, 'att-key-0001')).status).toBe(202);
     const ok = await get(url(up.body.id));
     expect(ok.status).toBe(200);
     expect(ok.headers['content-type']).toBe('image/png');

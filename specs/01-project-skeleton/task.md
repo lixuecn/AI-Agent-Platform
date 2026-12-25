@@ -62,3 +62,14 @@
 ## Codex CR 处理记录（2026-12-19）
 
 11 条意见经核实全部成立并已修复：测试库名保护收紧；`pnpm dev` 保留依赖构建顺序并先生成 Prisma 客户端；Worker 启动探测受总时长约束；compose 端口仅绑定 127.0.0.1；API 队列投递 Redis 不可用时快速 503；坏 JSON 请求补 requestId；本地存储原子写入与错误分类；Vite 代理读取根 `.env`；database 测试前生成 Prisma 客户端；测试 Redis 隔离且关闭测试等待任务确认开始处理。无不修复项。
+
+## 本地联调发现的修复（2026-12-24）
+
+- [x] **本地存储相对路径按工作区根目录解析**：`pnpm dev` 让 api、worker 各自以包目录为 cwd 启动，`.env.example` 的 `STORAGE_LOCAL_DIR=./storage-data` 被解析成两个目录。Worker 把产物写到 `apps/worker/storage-data`，API 去 `apps/api/storage-data` 读，下载返回 410 ARTIFACT_GONE；用户附件同理。E2E 配的 `../../.local/e2e-storage` 从两个包目录往上两级恰好相同，所以测试没有暴露。
+  - 修复：新增 `packages/agent-runtime/src/storage/local-dir.ts` 的 `resolveLocalStorageDir`：绝对路径原样使用；相对路径按最近的 `pnpm-workspace.yaml` 所在目录解析；找不到工作区（部署镜像）时按 cwd 解析，生产用的是绝对路径 `/data`，不受影响。`createStorageDriver` 统一调用它。Playwright 的存储目录改为绝对路径；`.env.example` 补充说明。
+  - 证据：`packages/agent-runtime/test/local-dir.spec.ts` 4 例（api/worker 两个启动目录解析到同一目录、绝对路径不变、无工作区时按 cwd、Worker 写入的文件落在工作区根目录且 API 能读到），agent-runtime 17 通过 + 8 跳过；反向验证：`createStorageDriver` 恢复直接使用原始路径后第 4 例失败。本地 `pnpm dev` 实测：`.env` 保持相对路径，新的异步图片任务产物写入仓库根目录 `storage-data`，各包目录不再生成存储目录，下载 200（image/png，4669 字节）。`pnpm typecheck` 17/17、`pnpm lint` 17/17、worker 143/143 通过。
+- [x] **错误响应禁止缓存**：修复上一条后，修复前打开过的旧图片在 Chrome 里仍然显示失败，强制刷新也无效。原因是统一错误响应没有缓存头，而 Chrome 会把不带缓存头的 410 当作永久有效缓存，之后不再向服务端请求。用独立实验复现：服务端已恢复返回 200，刷新后图片请求仍只发出过 1 次（就是那次 410），图片宽度为 0。
+  - 修复：`AllExceptionsFilter` 和前缀外的兜底 404 一律设置 `Cache-Control: no-store`；成功的下载响应原本就是 `private, no-store`。
+  - 证据：`errors.int-spec.ts` 新增 4 例（400、401、前缀内未知路径 404、前缀外兜底 404 都带 no-store）；`delivery.int-spec.ts` 中产物下载与 agent-content 的“对象缺失 410”断言 no-store；两文件 28/28 通过。反向验证：删掉这两处 setHeader 后 6 例失败。运行中的本地 API 实测：404、401 响应都带 `Cache-Control: no-store`。
+  - 已被浏览器缓存的旧 410 不会因服务端修复而失效，需要用户清除浏览器缓存（只影响本地联调时修复前打开过的页面）。
+  - 补充（2026-12-25）：当时漏跑单元测试 `apps/api/test/exceptions.spec.ts`，其模拟响应对象没有 `setHeader`，5 例失败；全量测试时发现，已给模拟对象补 `setHeader`/`headersSent` 并断言每个错误响应都设置 no-store，5/5 通过。

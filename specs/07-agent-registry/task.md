@@ -66,3 +66,9 @@
 - [x] **审核详情数据最小化**。管理端使用共享 `AdminAgentDetail`，只返回审核所需材料和主机名，开发者本人详情保持原契约。来源为 [18](../18-admin-console/task.md) 第二批 CR 第 2 轮。
 - 2026-12-23 回归证据见 [设计验收记录](design.md#后续修复验收)。API 集成测试 5 个文件共 51 项通过。
 - Playwright 管理后台与开发者 Agent 页面回归 7/7 通过。
+
+## 长任务支持（2026-12-25）
+
+- [x] LT-07 异步超时上限可配置（设计见 [design.md](design.md#长任务支持2026-12-25用户决定)）
+  - 验证：contracts 草稿 Schema 用例（默认 3600、选项放宽到 86400、同步仍 ≤120）；api `env.spec.ts`（取值范围）、`registry-api.int-spec.ts`（超过配置被拒、`/limits` 返回配置值）；web `agent-draft-form.spec.ts`。
+  - 完成证据：contracts `agent-draft.spec.ts`「长任务支持」、api `env.spec.ts`（默认 3600、120–86400）、`registry-api.int-spec.ts`「07 长任务支持」3 项（默认上限、86400 配置、非开发者 403）、web `agent-draft-form.spec.ts` 通过。2026-12-25 本机：`pnpm typecheck` 17/17、`pnpm lint` 17/17 通过；`pnpm test` 中 contracts 72、database 129、workflow-engine 20、agent-runtime 17+8 skipped、web 102、tools 136、agent-gateway 100、service-governance 22、worker 153 全部通过；api 399/405，失败的 6 项单独复跑后通过（见下）。api 的 6 项失败：`exceptions.spec.ts` 5 项是 2026-12-24 加 `Cache-Control: no-store` 时漏改的单元测试模拟对象（已补 `setHeader` 并断言 no-store）；`smoke.int-spec.ts` 1 项与 `registry-api` 的 http 地址用例是本机 `.env` 打开了 `VERIFICATION_STUB_FILE`、`AGENT_ALLOW_INSECURE_ENDPOINTS` 被测试读入所致，临时注释这两行后 `smoke`、`exceptions`、`registry-api` 19/19 通过，`.env` 已恢复。

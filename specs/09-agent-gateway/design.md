@@ -138,3 +138,24 @@
 2. **Schema 正则策略**：采用静态规则加运行时 vm 时限（200 ms）。若需要可证明的线性执行，需引入 RE2 类依赖（AGENTS.md 之外），待确认。
 3. **审核时复核**：审核通过时复核测试的通过状态、草稿版本与凭据版本，不复核 24 小时时效（避免审核排队导致失效）。
 4. pollAfterMs 上下限、响应大小上限、legacy 输入映射沿用 requirements 中的假设。
+
+## 长任务支持（2026-12-25，用户决定）
+
+背景：接口测试原来要求异步任务在 min(超时秒数, 120 秒) 内到达终态，把“协议是否正确”和“任务要跑多久”混在一起测。真实出图 120.2 秒的服务因此无法通过。用户决定：拆成两段，端到端结果作为提交审核的必要条件。上限配置见 [07](../07-agent-registry/design.md#长任务支持2026-12-25用户决定)。
+
+- 第一段：协议测试（请求内完成，总时限仍为 min(超时秒数, 120 秒)）。
+  - 健康、鉴权、输入 Schema、异步受理（202）、幂等重放、409、错误结构、不存在任务 404 照旧。
+  - 状态查询改为“状态查询格式”：受理后最多等待 15 秒（`PROTOCOL_STATUS_WINDOW_MS`），期间按 pollAfterMs（不超过 1 秒）查询。响应合法（ACCEPTED/RUNNING 或终态）即通过；15 秒内到达终态则当场检查输出，测试直接结束。
+  - 仍未终态时，“异步任务在 N 秒内完成”与“输出符合 outputSchema”两项记为 `pending`，报告返回 `pendingE2e`（invocationId、externalTaskId、pollAfterMs、已观察到的状态）。
+  - 同步模式不变。
+- 第二段：端到端（后台）。
+  - API 写测试记录时同事务写 Outbox `agent-test-status`（投递到 agent-status 队列），记录 `e2e_status = PENDING`、截止时间 = 测试开始 + 超时秒数，以及网关目标快照（地址、Schema、产物类型、超时）。
+  - Worker 每次查询先以 `e2e_poll_count` 条件递增认领；按 13 的 `pollDelayMs` 退避（1–60 秒）安排下一次。
+  - 结束条件：成功（检查输出 Schema 与产物类型）、服务方报告失败、永久错误、超过截止时间、凭据已替换或撤销、同一 Agent 同模式有更新的测试（“已被新的测试取代”）。网络类暂时失败继续重试到截止时间。
+  - 结束时条件更新记录：逐项结果、`passed`、`simulated`、脱敏结果摘要、`duration_ms`（从测试开始算）、`completed_at`。
+  - 恢复：13 的恢复器每 15 秒补投排期已过 60 秒仍未处理的端到端查询。
+- 提交审核：最近一次契约测试的 `e2e_status` 为 PENDING 时，前置条件显示“端到端测试进行中”，不能提交；FAILED 视为未通过。
+- 并发：协议测试仍受并发锁约束（同一 Agent 同时一个）。端到端阶段不占锁，新测试开始后旧记录在下一次查询时结束为“已被新的测试取代”。
+- 前端：结果卡片支持 `pending` 状态；端到端进行中时每 5 秒刷新测试记录。
+- 涉及文件：`packages/agent-gateway/src/interface-test.ts`、`packages/contracts/src/{agent-test,jobs}.ts`、`packages/database/prisma/schema.prisma` 与迁移、`apps/api/src/agent-tests/agent-tests.service.ts`、`apps/api/src/registry/platform-prerequisites.ts`、`apps/worker/src/execution/agent-test-poll.ts`（新增）、`apps/worker/src/{queues/execution,outbox/dispatcher,execution/recovery}.ts`、`apps/web/src/pages/developer/agents/TestPanel.tsx`。
+- 状态（2026-12-25）：已实现并通过本机全量测试与真实服务验证，证据见 [task.md](task.md) LT-09；Codex CR 第 1 轮不通过（8 项已修复），第 2 轮通过（2026-12-25），记录见 [09 task.md](../09-agent-gateway/task.md#长任务支持-cr-记录)。

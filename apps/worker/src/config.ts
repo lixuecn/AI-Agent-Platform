@@ -1,7 +1,9 @@
+import { credentials } from '@agent-studio/database';
 import { z } from 'zod';
 import { REVIEW_LIMITS } from '@agent-studio/contracts';
 
 const schema = z.object({
+  METRICS_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().url(),
   REDIS_URL: z.string().url(),
@@ -55,6 +57,14 @@ export function loadWorkerConfig(
   if (!result.success) {
     const names = [...new Set(result.error.issues.map((i) => i.path.join('.')))];
     throw new Error(`环境变量缺失或格式错误：${names.join(', ')}`);
+  }
+  if (result.data.NODE_ENV === 'production') {
+    if (result.data.AGENT_ALLOW_INSECURE_ENDPOINTS || source.VERIFICATION_STUB_FILE)
+      throw Error('生产禁止 AGENT_ALLOW_INSECURE_ENDPOINTS 和 VERIFICATION_STUB_FILE');
+    if (!result.data.PUBLIC_API_BASE_URL.startsWith('https://'))
+      throw Error('生产 PUBLIC_API_BASE_URL 必须使用 HTTPS');
+    if (!result.data.CREDENTIALS_MASTER_KEY) throw Error('生产需要 CREDENTIALS_MASTER_KEY');
+    credentials.parseMasterKey(result.data.CREDENTIALS_MASTER_KEY);
   }
   return result.data;
 }

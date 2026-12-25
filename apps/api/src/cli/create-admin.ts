@@ -7,6 +7,7 @@ import { ZodError } from 'zod';
 /**
  * 创建管理员（02 REQ-005.01：管理员不能通过注册获得）。
  * 用法：pnpm --filter @agent-studio/api admin:create --email a@b.com --password Secret123 [--nickname 管理员]
+ * 生产容器内建议用环境变量 ADMIN_PASSWORD 传入密码，避免出现在命令行与 shell 历史中（19 CR B-I05）。
  *
  * 邮箱已存在时默认拒绝：注册不验证邮箱归属，该邮箱可能被他人抢注，直接提权会把管理员交给对方。
  * 确认账号归属后可加 --promote-existing：追加 ADMIN、改为本次指定的密码，并撤销该账号全部会话。
@@ -94,9 +95,10 @@ async function main(): Promise<void> {
       'promote-existing': { type: 'boolean', default: false },
     },
   });
-  if (!values.email || !values.password) {
+  const password = values.password ?? process.env.ADMIN_PASSWORD;
+  if (!values.email || !password) {
     console.error(
-      '用法：admin:create -- --email <邮箱> --password <密码> [--nickname <昵称>] [--promote-existing]',
+      '用法：admin:create -- --email <邮箱> (--password <密码> | 环境变量 ADMIN_PASSWORD) [--nickname <昵称>] [--promote-existing]',
     );
     process.exit(1);
   }
@@ -109,7 +111,7 @@ async function main(): Promise<void> {
   try {
     const result = await createAdmin(prisma, {
       email: values.email,
-      password: values.password,
+      password,
       nickname: values.nickname,
       promoteExisting: values['promote-existing'],
     });

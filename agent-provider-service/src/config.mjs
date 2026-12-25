@@ -25,6 +25,14 @@ const httpUrl = (v, name) => {
   return u.href.replace(/\/$/, '');
 };
 
+/** 模板与文档里出现过的占位值：漏改就启动会让公开值成为实际凭据（19 CR B-S02） */
+const PLACEHOLDERS = new Set([
+  'replace_with_random_token',
+  'replace_on_server_only',
+  'your_enabled_text_model',
+  'your_enabled_image_model',
+]);
+
 /**
  * 从环境变量读取配置。所有密钥只来自服务端环境（PRD §9.2），不写入日志。
  * @param {Record<string, string | undefined>} env
@@ -32,6 +40,9 @@ const httpUrl = (v, name) => {
 export function loadConfig(env = process.env) {
   const token = env.AGENT_SERVICE_TOKEN ?? '';
   if (token.length < 16) throw new ConfigError('AGENT_SERVICE_TOKEN 未配置或少于 16 个字符');
+  if (PLACEHOLDERS.has(token))
+    throw new ConfigError('AGENT_SERVICE_TOKEN 仍是模板占位值，请用 openssl rand -hex 32 生成');
+  const production = env.NODE_ENV === 'production';
 
   const mode = env.MODEL_MODE || 'mock';
   if (mode !== 'mock' && mode !== 'live') throw new ConfigError('MODEL_MODE 只能是 mock 或 live');
@@ -69,8 +80,10 @@ export function loadConfig(env = process.env) {
     const provider = env.MODEL_PROVIDER || 'openai-compatible';
     if (provider !== 'openai-compatible' && provider !== 'openai')
       throw new ConfigError('MODEL_PROVIDER 目前支持 openai-compatible（含 openai）');
-    for (const key of ['MODEL_API_KEY', 'MODEL_ID', 'IMAGE_MODEL_ID'])
+    for (const key of ['MODEL_API_KEY', 'MODEL_ID', 'IMAGE_MODEL_ID']) {
       if (!env[key]) throw new ConfigError(`MODEL_MODE=live 时必须配置 ${key}`);
+      if (PLACEHOLDERS.has(env[key])) throw new ConfigError(`${key} 仍是模板占位值`);
+    }
     config.model = {
       provider: 'openai-compatible',
       baseUrl: httpUrl(env.MODEL_BASE_URL || 'https://api.openai.com/v1', 'MODEL_BASE_URL'),
@@ -84,6 +97,13 @@ export function loadConfig(env = process.env) {
         .filter(Boolean),
       timeoutMs: int(env.MODEL_TIMEOUT_MS, 90_000, 1000, 600_000, 'MODEL_TIMEOUT_MS'),
     };
+  }
+  // 生产环境（镜像默认 NODE_ENV=production）：产物下载地址必须是外部 https 源，禁止接受 http 附件（19 CR B-S02）
+  if (production) {
+    if (!config.publicBaseUrl || !config.publicBaseUrl.startsWith('https://'))
+      throw new ConfigError('生产环境必须配置 https 的 PUBLIC_BASE_URL（服务方的外部访问地址）');
+    if (config.allowInsecureAttachmentUrls)
+      throw new ConfigError('生产环境不能启用 ALLOW_INSECURE_ATTACHMENT_URLS');
   }
   return config;
 }

@@ -26,6 +26,8 @@ export interface RecoveryReport {
   advanced: number;
   /** 18：补投长时间未处理的核对查询 */
   reconciles: number;
+  /** 09 长任务支持：补投丢失的接口测试端到端查询 */
+  retests: number;
   cancelled: number;
   expiredQuotes: number;
   orphans: number;
@@ -37,7 +39,7 @@ export interface RecoveryReport {
  * 恢复与核对（13 DES-007，REQ-010）。每 15 秒：
  * 1. 过期租约转为待核对，再按调用状态核对：发出后无结果（Worker 中断）→ 支持幂等且未用尽次数时同键重放，
  *    否则结果不明；已终态 → 释放占用；尚未发出 → 释放并重新派发。
- * 2. 补投丢失的派发与轮询任务（排期已到但长时间未处理），以及长时间未处理完的产物入库（14）。
+ * 2. 补投丢失的派发与轮询任务（排期已到但长时间未处理）、接口测试端到端查询（09），以及长时间未处理完的产物入库（14）。
  * 3. 已请求取消且没有在途调用的 Run 以取消收尾。
  * 4. 清理：过期报价标记、过期幂等记录、24 小时未关联任务的附件。
  */
@@ -52,6 +54,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     reingested: 0,
     advanced: 0,
     reconciles: 0,
+    retests: 0,
     cancelled: 0,
     expiredQuotes: 0,
     orphans: 0,
@@ -254,6 +257,30 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
       `status:${w.id}:${pollNo}:rec:${now}`,
     );
     report.repolled += 1;
+  }
+
+  // 补投丢失的接口测试端到端查询（09 长任务支持）：排期已过且长时间未处理
+  const testing = await db.agentTestRecord.findMany({
+    where: { e2eStatus: 'PENDING', e2eNextPollAt: { lt: lostBefore } },
+    select: { id: true, e2ePollCount: true },
+    take: 200,
+  });
+  for (const t of testing) {
+    const pollNo = t.e2ePollCount + 1;
+    const recent = await db.outboxEvent.count({
+      where: {
+        dedupKey: { startsWith: `agent-test:${t.id}:${pollNo}` },
+        OR: [{ status: 'PENDING' }, { createdAt: { gt: lostBefore } }],
+      },
+    });
+    if (recent > 0) continue;
+    await runs.enqueueOutbox(
+      db,
+      'agent-test-status',
+      { kind: 'agent-test', recordId: t.id, pollNo },
+      `agent-test:${t.id}:${pollNo}:rec:${now}`,
+    );
+    report.retests += 1;
   }
 
   // 补投丢失的产物入库（14）：调用已成功、节点仍在处理中，且

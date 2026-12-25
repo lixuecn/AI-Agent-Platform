@@ -1,3 +1,4 @@
+import { workerMetrics } from './infra/metrics.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import pino from 'pino';
@@ -24,7 +25,22 @@ import { installShutdown } from './shutdown.js';
 
 async function main(): Promise<void> {
   const config = loadWorkerConfig();
-  const logger = pino({ level: config.LOG_LEVEL, base: { service: 'worker' } });
+  const logger = pino({
+    level: config.LOG_LEVEL,
+    base: { service: 'worker' },
+    redact: [
+      'authorization',
+      'cookie',
+      'password',
+      'token',
+      '*.authorization',
+      '*.token',
+      '*.password',
+      'input',
+      'attachments',
+      '*.attachments',
+    ],
+  });
 
   const prisma = createPrismaClient(config.DATABASE_URL);
 
@@ -156,6 +172,7 @@ async function main(): Promise<void> {
         ? artifactUrlKey(config.CREDENTIALS_MASTER_KEY)
         : null,
       publicApiBaseUrl: config.PUBLIC_API_BASE_URL,
+      credentialWrapper: wrapper,
     },
     {
       dispatchConcurrency: config.AGENT_DISPATCH_CONCURRENCY,
@@ -179,6 +196,8 @@ async function main(): Promise<void> {
   if (config.RATING_ROLLUP_ENABLED)
     closers.push(...(await startRatingRollup(prisma, redis, logger)));
 
+  if (config.METRICS_PORT)
+    closers.unshift(await workerMetrics(config.METRICS_PORT, producer, prisma));
   installShutdown(
     [
       { name: 'smoke-worker', close: () => smokeWorker.close() },

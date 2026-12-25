@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { StatusOutcome } from '@agent-studio/agent-gateway';
-import { JOB_LIMITS, pollDelayMs } from '@agent-studio/contracts';
+import { pollDelayMs } from '@agent-studio/contracts';
 import { runs } from '@agent-studio/database';
 import type { ExecDeps } from './deps.js';
 import { alertCredential, targetOf } from './deps.js';
@@ -16,7 +16,7 @@ export type PollResult =
 /**
  * agent-status（13 DES-006）：按注册的状态地址查询异步任务。
  * 每次查询先认领序号（poll_count 条件递增），重复或过期的投递认领不到；查询失败不等于任务失败，按退避继续；
- * 超过最大次数或执行期限 → 结果不明（UNKNOWN_OUTCOME）。不用长时间睡眠占用 Worker：下一次查询以延迟任务投递。
+ * 超过执行期限 → 结果不明（UNKNOWN_OUTCOME）。不用长时间睡眠占用 Worker：下一次查询以延迟任务投递。
  * 已请求取消的 Run 继续核对到外部终态后以取消收尾。
  */
 export async function pollInvocation(
@@ -30,6 +30,7 @@ export async function pollInvocation(
     include: {
       nodeRun: {
         include: {
+          run: { select: { jobId: true } },
           assignment: {
             include: {
               subtask: true,
@@ -63,20 +64,14 @@ export async function pollInvocation(
       return fn(tx, r);
     });
 
-  if (pollNo > JOB_LIMITS.maxPolls || inv.deadline.getTime() <= Date.now()) {
+  // 只按执行期限停止（长任务支持：不再限制查询次数，间隔由 pollDelayMs 退避到 60 秒）
+  if (inv.deadline.getTime() <= Date.now()) {
     await finish((tx, r) =>
       markUncertain(
         tx,
         r,
         ref,
-        {
-          class: 'UNKNOWN',
-          code: 'AGENT_TIMEOUT',
-          message:
-            pollNo > JOB_LIMITS.maxPolls
-              ? '状态查询次数已达上限，结果待核对'
-              : '超过执行期限仍未完成，结果待核对',
-        },
+        { class: 'UNKNOWN', code: 'AGENT_TIMEOUT', message: '超过执行期限仍未完成，结果待核对' },
         own,
       ),
     );
@@ -84,13 +79,25 @@ export async function pollInvocation(
   }
 
   const target = targetOf(node.assignment.agentVersion, node.assignment.subtask.capabilityId);
+  const requestId = randomUUID();
+  deps.logger.info(
+    {
+      requestId,
+      jobId: node.run.jobId,
+      runId: node.runId,
+      nodeId: node.nodeKey,
+      invocationId,
+      pollNo,
+    },
+    'invocation polling',
+  );
   let outcome: StatusOutcome;
   try {
     outcome = await deps.gateway.queryStatus({
       target,
       invocationId: inv.id,
       externalTaskId: inv.externalTaskId,
-      requestId: randomUUID(),
+      requestId,
       signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
     });
   } catch (e) {

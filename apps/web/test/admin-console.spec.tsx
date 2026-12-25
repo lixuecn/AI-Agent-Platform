@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { App as AntApp } from 'antd';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
-import type { Role, UserSummary } from '@agent-studio/contracts';
+import type { AdminAgentDetail, Role, UserSummary } from '@agent-studio/contracts';
 import { SESSION_KEY } from '../src/features/auth/session';
 import { ADMIN_SECTIONS, visibleSections } from '../src/features/admin/sections';
 import { PLACEHOLDER_ROUTES } from '../src/navigation';
@@ -189,37 +189,36 @@ describe('18 TASK-005 管理后台页面', () => {
   // ───────────── 第二批 CR 第 1 轮回归 ─────────────
 
   const AGENT = '22222222-2222-4222-8222-222222222222';
-  const agentDetail = (round: number) => ({
-    id: AGENT,
-    name: '待审服务',
-    status: 'IN_REVIEW',
-    draftStatus: 'IN_REVIEW',
-    visibility: null,
-    currentVersion: null,
-    health: 'UNKNOWN',
-    updatedAt: new Date().toISOString(),
-    draft: {
-      description: '生成文案',
-      capabilityIds: ['text.copywrite'],
-      executeUrl: 'https://agent.example.com/tasks?secret=1',
-      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } } },
-    },
-    draftRevision: round,
-    reviewRound: round,
-    reviewNote: null,
-    disabledReason: null,
-    versions: [],
-    publishBlockers: [],
-    reviewDiff: { baseVersion: null, changedFields: null },
-    latestTest: null,
-    otherOwnershipClaims: 0,
-    developer: {
-      id: '33333333-3333-4333-8333-333333333333',
-      displayName: '工作室',
-      status: 'APPROVED',
-    },
-    ownership: { host: 'agent.example.com', state: 'VERIFIED' },
-  });
+  const agentDetail = (round: number) =>
+    ({
+      id: AGENT,
+      name: '待审服务',
+      status: 'IN_REVIEW',
+      draftStatus: 'IN_REVIEW',
+      currentVersion: null,
+      health: 'UNKNOWN',
+      healthHost: 'health.example.com',
+      materials: {
+        description: '生成文案',
+        capabilityIds: ['text.copywrite'],
+        inputSchema: { type: 'object', properties: { prompt: { type: 'string' } } },
+      },
+      draftRevision: round,
+      reviewRound: round,
+      reviewNote: null,
+      disabledReason: null,
+      publishBlockers: [],
+      reviewDiff: { baseVersion: null, changedFields: null },
+      latestTest: null,
+      otherOwnershipClaims: 0,
+      developer: {
+        id: '33333333-3333-4333-8333-333333333333',
+        displayName: '工作室',
+        status: 'APPROVED',
+      },
+      ownership: { host: 'agent.example.com', state: 'VERIFIED' },
+      // 与接口契约同步检查（19 CR A-I02）：契约字段变化时这里编译失败，而不是测试数据悄悄过期
+    }) satisfies AdminAgentDetail;
 
   it('S-01：审核弹窗打开后服务被重新提交，不能用新版本号确认；审核资料展示能力、Schema、开发者与归属（不显示完整地址）', async () => {
     let round = 1;

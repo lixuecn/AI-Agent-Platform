@@ -77,6 +77,14 @@ describe('07 REQ-003 提交审核前置条件', () => {
       'INTERFACE_TEST_FAILED',
     ]);
     vi.restoreAllMocks();
+    // 09 长任务支持：端到端仍在等待
+    stubPrerequisites(app, {
+      test: { passed: false, pending: true, at: new Date(), draftRevision: 1 },
+    });
+    expect(codes((await dev.post(fullUrl).send({ draftRevision: 1 })).body)).toEqual([
+      'INTERFACE_TEST_PENDING',
+    ]);
+    vi.restoreAllMocks();
     stubPrerequisites(app, {
       test: { passed: true, at: new Date(Date.now() - 25 * 3600_000), draftRevision: 1 },
     });
@@ -113,6 +121,21 @@ describe('07 REQ-003 提交审核前置条件', () => {
 });
 
 describe('07 REQ-003.03 / REQ-004 审核与版本冻结', () => {
+  it('09 长任务支持 CR A-01：审核期间重新测试、端到端仍在等待时批准被拒（即使 passed 为 true）', async () => {
+    const dev = await developer(app, 'a-pending@example.com');
+    const agent = await submitted(dev);
+    vi.restoreAllMocks();
+    stubPrerequisites(app, {
+      test: { passed: true, pending: true, at: new Date(), draftRevision: agent.draftRevision },
+    });
+    const reviewer = await withRoles(app, 'rv-pending@example.com', ['USER', 'REVIEWER']);
+    const res = await reviewer
+      .post(`/api/v1/admin/agents/${agent.id}/approve`)
+      .send({ draftRevision: agent.draftRevision, reviewRound: 1, note: '审核通过同意' });
+    expect(res.status).toBe(409);
+    expect(await prismaOf(app).agentVersion.count({ where: { agentId: agent.id } })).toBe(0);
+  });
+
   it('审核通过 → PUBLISHED 且生成版本 1（Endpoint、能力 Schema、快照），写审计', async () => {
     const dev = await developer(app, 'a1@example.com');
     const agent = await submitted(dev);

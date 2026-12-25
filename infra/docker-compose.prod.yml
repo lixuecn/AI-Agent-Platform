@@ -1,0 +1,140 @@
+name: studio-prod
+x-build: &build
+  context: ..
+  dockerfile: infra/Dockerfile
+x-guard: &guard
+  build: ./egress
+  restart: unless-stopped
+  cap_add: [NET_ADMIN]
+  sysctls:
+    net.ipv6.conf.all.disable_ipv6: 1
+  healthcheck:
+    test: ["CMD", "iptables", "-C", "OUTPUT", "-j", "REJECT"]
+    interval: 5s
+    timeout: 3s
+    retries: 5
+x-runtime: &runtime
+  NODE_ENV: production
+  DATABASE_URL: postgresql://studio_runtime:${RUNTIME_PASSWORD:?}@postgres:5432/studio
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379
+  CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:?}
+  STORAGE_DRIVER: local
+  STORAGE_LOCAL_DIR: /data
+  METRICS_PORT: "9090"
+x-app: &app
+  init: true
+  stop_grace_period: 45s
+  restart: on-failure
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes: ["storage:/data"]
+services:
+  postgres:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: studio
+    networks:
+      private: {ipv4_address: 172.29.19.2}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "studio"]
+      interval: 5s
+      retries: 15
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    command: ["sh","-ec",'exec redis-server --appendonly yes --maxmemory-policy noeviction --requirepass "$$REDISCLI_AUTH"']
+    volumes: ["cache:/data"]
+    networks:
+      private: {ipv4_address: 172.29.19.3}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+    restart: unless-stopped
+  migrate:
+    build: {<<: *build, target: migrate}
+    networks: [private]
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?}@postgres:5432/studio
+      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD:?}
+    depends_on:
+      postgres: {condition: service_healthy}
+  api-net:
+    <<: *guard
+    environment:
+      SMTP_RELAY_IP: ${SMTP_RELAY_IP:?}
+    networks:
+      private: {aliases: [api]}
+      outbound: {}
+  worker-net:
+    <<: *guard
+    networks: [private, outbound]
+  api:
+    <<: *app
+    build: {<<: *build, target: api}
+    network_mode: service:api-net
+    depends_on:
+      api-net: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    environment:
+      <<: *runtime
+      PORT: "3000"
+      TRUST_PROXY: "1"
+      MAIL_TRANSPORT: smtp
+      SMTP_URL: ${SMTP_URL:?}
+      MAIL_FROM: ${MAIL_FROM:?}
+      WEB_BASE_URL: ${WEB_BASE_URL:?}
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      retries: 10
+  worker:
+    <<: *app
+    build: {<<: *build, target: worker}
+    network_mode: service:worker-net
+    depends_on:
+      worker-net: {condition: service_healthy}
+      api: {condition: service_healthy}
+    environment:
+      <<: *runtime
+      PUBLIC_API_BASE_URL: ${WEB_BASE_URL:?}/api/v1
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:9090/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      retries: 8
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    networks: [private]
+    volumes:
+      - ./monitoring:/etc/prometheus:ro
+      - timeseries:/prometheus
+  nginx:
+    build: {<<: *build, target: web}
+    ports: ["127.0.0.1:8080:8080"]
+    networks: [private, edge]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","wget","-qO-","http://127.0.0.1:8080/api/v1/health"]
+      interval: 10s
+    restart: unless-stopped
+networks:
+  private:
+    internal: true
+    ipam:
+      config: [{subnet: 172.29.19.0/24}]
+  # 固定网段：Nginx 只信任该网关（宿主回环 8080 的来源）转来的客户端地址（19 CR B-S01）
+  edge:
+    ipam:
+      config: [{subnet: 172.29.20.0/24, gateway: 172.29.20.1}]
+  outbound: {}
+volumes:
+  db: {}
+  storage: {}
+  cache: {}
+  timeseries: {}

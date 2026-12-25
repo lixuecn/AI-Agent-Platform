@@ -1,10 +1,15 @@
 import { z } from 'zod';
-import { REVIEW_LIMITS } from '@agent-studio/contracts';
+import {
+  AGENT_LIMITS,
+  ASYNC_TIMEOUT_HARD_MAX_SECONDS,
+  REVIEW_LIMITS,
+} from '@agent-studio/contracts';
 import { credentials } from '@agent-studio/database';
 import { imageProviderEnvSchema } from '@agent-studio/tools';
 
 /** 启动时校验的环境变量（01 REQ-002.06）。 */
 export const envSchema = z.object({
+  METRICS_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   DATABASE_URL: z.string().url(),
@@ -49,6 +54,13 @@ export const envSchema = z.object({
     .min(60_000)
     .max(6 * 60 * 60_000)
     .default(30 * 60_000),
+  // 07 长任务支持：异步服务允许声明的最长超时（秒），默认 3600，最高 24 小时
+  AGENT_ASYNC_TIMEOUT_MAX_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(AGENT_LIMITS.syncTimeoutSeconds)
+    .max(ASYNC_TIMEOUT_HARD_MAX_SECONDS)
+    .default(AGENT_LIMITS.asyncTimeoutSeconds),
   // 16 REQ-003.02：每个任务的重做次数上限
   JOB_MAX_REDO: z.coerce.number().int().min(0).max(10).default(REVIEW_LIMITS.maxRedo),
 });

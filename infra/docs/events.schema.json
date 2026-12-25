@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "job.queued",
+            "assignment.accepted",
+            "node.ready",
+            "run.started",
+            "node.started",
+            "invocation.sent",
+            "invocation.accepted",
+            "invocation.waiting",
+            "invocation.retrying",
+            "invocation.uncertain",
+            "node.completed",
+            "node.failed",
+            "node.cancelled",
+            "run.cancel_requested",
+            "run.succeeded",
+            "run.failed",
+            "run.cancelled",
+            "run.unknown_outcome",
+            "credit.updated",
+            "invocation.late_result",
+            "node.artifacts_processing",
+            "artifact.created",
+            "node.skipped",
+            "job.reviewing",
+            "job.completed",
+            "job.rejected",
+            "job.closed",
+            "job.redo",
+            "invocation.reconciled"
+          ]
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "nodeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string"
+            },
+            "attemptNo": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "pollCount": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "errorCode": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "retryInMs": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "credits": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "artifactId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "releasedCredits": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "runId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "eventId",
+        "sequence",
+        "type",
+        "jobId",
+        "runId",
+        "nodeId",
+        "timestamp",
+        "data"
+      ],
+      "additionalProperties": false,
+      "title": "RunStreamEvent",
+      "description": "SSE 运行事件（id: 序号，无 event 字段）"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "runId",
+        "after"
+      ],
+      "additionalProperties": false,
+      "title": "snapshot.required",
+      "description": "SSE 控制事件（event: snapshot.required）：重新获取快照后按 lastSeq 订阅，随后服务端关闭连接"
+    }
+  ]
+}

@@ -44,4 +44,20 @@ describe('unified errors and request id', () => {
     expect(res.headers['x-request-id']).not.toBe('bad id!');
     expect(res.body.requestId).toBe(res.headers['x-request-id']);
   });
+
+  // 错误响应禁止缓存：Chrome 对不带缓存头的 410/404 等可能长期缓存，问题修复后仍显示失败（2026-12-24）
+  it.each([
+    [
+      '参数校验 400',
+      () => request(app.getHttpServer()).post('/api/v1/dev/smoke').send({ echo: '' }),
+      400,
+    ],
+    ['未登录 401', () => request(app.getHttpServer()).get('/api/v1/users/me'), 401],
+    ['前缀内未知路径 404', () => request(app.getHttpServer()).get('/api/v1/nope'), 404],
+    ['前缀外兜底 404', () => request(app.getHttpServer()).get('/nope'), 404],
+  ])('%s 带 Cache-Control: no-store', async (_name, send, status) => {
+    const res = await send();
+    expect(res.status).toBe(status);
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
 });

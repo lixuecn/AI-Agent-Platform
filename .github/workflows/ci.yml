@@ -1,0 +1,56 @@
+name: Studio
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: studio_test
+          POSTGRES_PASSWORD: ci-only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/postgres
+      DATABASE_URL_TEST: postgresql://postgres:ci-only@localhost:5432/studio_test
+      REDIS_URL: redis://localhost:6379
+      REDIS_URL_TEST: redis://localhost:6379/15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build && pnpm lint && pnpm typecheck
+      - run: pnpm contracts:export && infra/checks/validate.sh && git diff --exit-code -- infra/docs packages/contracts/schemas
+      - run: pnpm test 2>&1 | tee vitest.log
+      - run: pnpm test:provider && infra/checks/provider.sh | tee provider.log
+      - run: pnpm --filter @agent-studio/web exec playwright install --with-deps chromium
+      - run: pnpm test:e2e --workers=1 | tee playwright.log
+      - run: STUDIO_DEMO=1 pnpm --filter @agent-studio/web test:e2e demo-v2.spec.ts --workers=1 | tee demo.log
+      - run: docker run --rm --entrypoint /bin/promtool -v "$PWD/infra/monitoring:/etc/prometheus:ro" prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+      - run: docker run --rm --entrypoint /bin/promtool -v "$PWD/infra/monitoring:/etc/prometheus:ro" prom/prometheus:v3.5.0 check rules /etc/prometheus/rules.yml
+      - run: docker build -t studio-provider:ci agent-provider-service && infra/checks/compose.sh
+      - run: pnpm audit --prod --audit-level high | tee audit.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verification
+          path: |
+            *.log
+            apps/web/test-results/
+            infra/docs/*.json
+          retention-days: 7

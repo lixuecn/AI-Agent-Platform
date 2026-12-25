@@ -1,12 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import path from 'node:path';
 import { Redis } from 'ioredis';
-import {
-  assertTestDatabaseUrl,
-  createPrismaClient,
-  migrateDatabase,
-  resetDatabase,
-} from '@agent-studio/database';
+import { assertTestDatabaseUrl, createPrismaClient, resetDatabase } from '@agent-studio/database';
 import { assertIsolatedRedis, rootEnv } from '../../../vitest.env.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
@@ -52,7 +47,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const dbUrl = assertTestDatabaseUrl(env.DATABASE_URL_TEST, env.DATABASE_URL);
   const redisUrl = assertIsolatedRedis(env.REDIS_URL_TEST, env.REDIS_URL);
 
-  migrateDatabase(dbUrl);
   const prisma = createPrismaClient(dbUrl);
   try {
     await resetDatabase(prisma);

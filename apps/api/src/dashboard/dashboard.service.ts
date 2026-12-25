@@ -234,8 +234,11 @@ export class DashboardService implements OnModuleDestroy {
     };
   }
 
-  /** 各队列等待数与最老等待时间；Redis 未就绪或超时返回 null，不影响其他数字。 */
-  private async backlog(): Promise<QueueBacklog[] | null> {
+  /**
+   * 各队列等待数与最老等待时间；Redis 未就绪或超时返回 null，不影响其他数字。
+   * 也供 19 指标端点使用（studio_queue_*）：等待时长按实际进入等待的时刻计算，计划延迟不计入（19 CR B-I03）
+   */
+  async backlog(): Promise<QueueBacklog[] | null> {
     if (this.redis.queueConnection.status !== 'ready') return null;
     const now = Date.now();
     // 超时后让仍在进行的事件流查找尽快停下（CR A6）：Promise.race 不会取消已发出的扫描

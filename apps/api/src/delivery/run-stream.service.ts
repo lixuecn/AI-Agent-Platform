@@ -11,6 +11,7 @@ import {
 } from '@agent-studio/contracts';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
+import { Metrics } from '../infra/metrics.js';
 import { RedisService } from '../infra/redis.service.js';
 import { RunEventsHub } from './run-events.hub.js';
 
@@ -53,6 +54,7 @@ export class RunStreamService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    private readonly metrics: Metrics,
     private readonly hub: RunEventsHub,
   ) {}
 
@@ -69,6 +71,7 @@ export class RunStreamService {
   ) {
     const userId = user.id;
     const connId = randomUUID();
+    let endMetric = () => {};
     let closed = false;
     let registered = false;
     let pumping = false;
@@ -80,6 +83,7 @@ export class RunStreamService {
     const close = () => {
       if (closed) return;
       closed = true;
+      endMetric();
       for (const t of timers) clearInterval(t);
       unsubscribe();
       if (registered) void this.redis.client.zrem(connKey(userId), connId).catch(() => {});
@@ -110,6 +114,7 @@ export class RunStreamService {
       return;
     }
 
+    endMetric = this.metrics.streamOpened();
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');

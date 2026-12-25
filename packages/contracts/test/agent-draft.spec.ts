@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_DRAFT_DEFAULTS, checkEndpointUrl, createAgentDraftSchemas } from '../src/registry';
+import {
+  AGENT_DRAFT_DEFAULTS,
+  ASYNC_TIMEOUT_HARD_MAX_SECONDS,
+  checkEndpointUrl,
+  createAgentDraftSchemas,
+} from '../src/registry';
 
 const strict = createAgentDraftSchemas({ allowInsecureEndpoints: false });
 const insecure = createAgentDraftSchemas({ allowInsecureEndpoints: true });
@@ -37,12 +42,34 @@ describe('07 REQ-002 草稿字段', () => {
       capabilityIds: [],
       tags: Array.from({ length: 11 }, (_, i) => `t${i}`),
       maxConcurrency: 21,
-      timeoutSeconds: 601,
+      timeoutSeconds: 3601,
       authType: 'none',
     });
     expect(paths(r).sort()).toEqual(
       ['authType', 'capabilityIds', 'maxConcurrency', 'name', 'tags', 'timeoutSeconds'].sort(),
     );
+  });
+
+  it('长任务支持：异步超时默认上限 3600；选项可放宽，但不超过 24 小时；同步仍 ≤ 120', () => {
+    const t = (schemas: typeof strict, v: number, mode = 'async') =>
+      schemas.complete.safeParse({ ...COMPLETE, executionMode: mode, timeoutSeconds: v }).success;
+    expect(t(strict, 3600)).toBe(true);
+    expect(t(strict, 3601)).toBe(false);
+    const wide = createAgentDraftSchemas({
+      allowInsecureEndpoints: false,
+      asyncTimeoutMaxSeconds: 86_400,
+    });
+    expect(t(wide, 86_400)).toBe(true);
+    expect(t(wide, 86_401)).toBe(false);
+    const beyond = createAgentDraftSchemas({
+      allowInsecureEndpoints: false,
+      asyncTimeoutMaxSeconds: 999_999,
+    });
+    expect(t(beyond, ASYNC_TIMEOUT_HARD_MAX_SECONDS + 1)).toBe(false);
+    const { statusUrlTemplate: _s, ...sync } = COMPLETE;
+    expect(
+      paths(wide.complete.safeParse({ ...sync, executionMode: 'sync', timeoutSeconds: 121 })),
+    ).toContain('timeoutSeconds');
   });
 
   it('跨字段规则：异步必须有状态地址；legacy 仅同步；同步超时 ≤ 120；固定报价 ≥ 1；免费不能设积分', () => {

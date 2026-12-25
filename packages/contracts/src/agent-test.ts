@@ -25,12 +25,19 @@ export const runAgentTestSchema = z
   .strict();
 export type RunAgentTestInput = z.infer<typeof runAgentTestSchema>;
 
+/** pending：异步任务的端到端结果仍在后台等待（2026-12-25 长任务支持）。 */
+export type AgentTestItemStatus = 'passed' | 'failed' | 'skipped' | 'pending';
+
 export interface AgentTestItemView {
   id: string;
   name: string;
-  status: 'passed' | 'failed' | 'skipped';
+  status: AgentTestItemStatus;
   detail?: string;
 }
+
+/** 端到端阶段：PENDING 后台等待终态；同步服务或协议测试内已出结果时为 null。 */
+export const AGENT_TEST_E2E_STATUSES = ['PENDING', 'PASSED', 'FAILED'] as const;
+export type AgentTestE2eStatus = (typeof AGENT_TEST_E2E_STATUSES)[number];
 
 export interface AgentTestRecordView {
   id: string;
@@ -46,6 +53,9 @@ export interface AgentTestRecordView {
   request: unknown;
   response: unknown;
   createdAt: string;
+  e2eStatus: AgentTestE2eStatus | null;
+  /** 端到端截止时间（PENDING 时有值） */
+  e2eDeadline: string | null;
 }
 
 /**

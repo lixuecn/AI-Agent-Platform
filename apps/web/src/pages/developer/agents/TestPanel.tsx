@@ -1,4 +1,9 @@
-import { CheckCircleFilled, CloseCircleFilled, MinusCircleFilled } from '@ant-design/icons';
+import {
+  CheckCircleFilled,
+  ClockCircleFilled,
+  CloseCircleFilled,
+  MinusCircleFilled,
+} from '@ant-design/icons';
 import {
   Alert,
   App,
@@ -32,17 +37,36 @@ const STATUS_ICON = {
   passed: <CheckCircleFilled style={{ color: '#22c55e' }} />,
   failed: <CloseCircleFilled style={{ color: '#ef4444' }} />,
   skipped: <MinusCircleFilled style={{ color: '#94a3b8' }} />,
+  pending: <ClockCircleFilled style={{ color: '#f59e0b' }} />,
 } as const;
-const STATUS_LABEL = { passed: '通过', failed: '未通过', skipped: '跳过' } as const;
+const STATUS_LABEL = {
+  passed: '通过',
+  failed: '未通过',
+  skipped: '跳过',
+  pending: '等待中',
+} as const;
+
+/** 总结论标签：端到端仍在后台等待时显示“等待结果”，不显示为未通过 */
+function Verdict({ record, testId }: { record: AgentTestRecordView; testId?: string }) {
+  if (record.e2eStatus === 'PENDING')
+    return (
+      <Tag color="gold" data-testid={testId}>
+        等待结果
+      </Tag>
+    );
+  return (
+    <Tag color={record.passed ? 'green' : 'red'} data-testid={testId}>
+      {record.passed ? '通过' : '未通过'}
+    </Tag>
+  );
+}
 
 function Result({ record }: { record: AgentTestRecordView }) {
   return (
     <Card className="soft-card" title="测试结果" data-testid="test-result">
       <Flex vertical gap={12}>
         <Flex gap={8} wrap align="center">
-          <Tag color={record.passed ? 'green' : 'red'} data-testid="test-passed">
-            {record.passed ? '通过' : '未通过'}
-          </Tag>
+          <Verdict record={record} testId="test-passed" />
           <Tag>{AGENT_TEST_MODE_LABELS[record.mode]}</Tag>
           {record.simulated === true && <Tag color="orange">模拟结果（mock）</Tag>}
           {record.simulated === false && <Tag color="blue">真实结果（live）</Tag>}
@@ -52,6 +76,15 @@ function Result({ record }: { record: AgentTestRecordView }) {
             {record.draftRevision}
           </Typography.Text>
         </Flex>
+        {record.e2eStatus === 'PENDING' && (
+          <Alert
+            type="info"
+            showIcon
+            data-testid="test-e2e-pending"
+            message="协议检查已完成，异步任务仍在执行"
+            description={`平台会在后台继续查询结果，最晚到 ${record.e2eDeadline ? fmt(record.e2eDeadline) : '超时时间'}。结果出来后本页自动更新，可以离开此页面。`}
+          />
+        )}
         {record.outdated && (
           <Alert type="warning" showIcon message="配置在测试之后有修改，结果已过期，请重新测试" />
         )}
@@ -115,7 +148,8 @@ export function TestPanel({ agent }: { agent: AgentDetailView }) {
   if (tests.isLoading) return <Loading />;
   if (tests.isError) return <ErrorState error={tests.error} onRetry={() => void tests.refetch()} />;
   const records = tests.data ?? [];
-  const shown = latest ?? records[0] ?? null;
+  // 刚运行的结果以最新读取的记录为准（端到端完成后会更新）
+  const shown = records.find((r) => r.id === latest?.id) ?? latest ?? records[0] ?? null;
   const editable = agent.status !== 'DISABLED';
 
   const start = () => {
@@ -135,7 +169,8 @@ export function TestPanel({ agent }: { agent: AgentDetailView }) {
     run.mutate(parsed.data, {
       onSuccess: (r) => {
         setLatest(r);
-        if (r.passed) message.success('接口测试通过');
+        if (r.e2eStatus === 'PENDING') message.info('协议检查已完成，端到端结果在后台等待');
+        else if (r.passed) message.success('接口测试通过');
         else message.warning('接口测试未通过，请查看逐项结果');
       },
       onError: (err) => message.error(errorMessage(err)),
@@ -148,8 +183,8 @@ export function TestPanel({ agent }: { agent: AgentDetailView }) {
         <Flex vertical gap={12}>
           <Typography.Text type="secondary">
             平台会用你在「接入」中保存的凭据真实调用服务，检查健康、鉴权、输入输出
-            Schema、超时、错误结构、
-            幂等与异步状态。需要先完成归属验证并配置凭据。契约测试通过后才能提交审核；请不要在样例输入中填写敏感数据。
+            Schema、超时、错误结构、 幂等与异步状态。异步服务在约 15
+            秒内没有完成时，平台会在后台继续等待结果，最长到你填写的超时秒数。需要先完成归属验证并配置凭据。契约测试通过后才能提交审核；请不要在样例输入中填写敏感数据。
           </Typography.Text>
           {editable && (
             <>
@@ -191,7 +226,7 @@ export function TestPanel({ agent }: { agent: AgentDetailView }) {
             renderItem={(r) => (
               <List.Item>
                 <Flex gap={8} align="center">
-                  <Tag color={r.passed ? 'green' : 'red'}>{r.passed ? '通过' : '未通过'}</Tag>
+                  <Verdict record={r} />
                   <Typography.Text>{AGENT_TEST_MODE_LABELS[r.mode]}</Typography.Text>
                   <Typography.Text type="secondary">
                     {fmt(r.createdAt)} · 草稿版本 {r.draftRevision}

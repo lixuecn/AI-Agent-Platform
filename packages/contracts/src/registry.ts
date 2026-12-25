@@ -60,18 +60,28 @@ export const DATA_POLICY_LABELS: Record<(typeof DATA_POLICIES)[number], string> 
   'retain-for-improvement': '保留数据用于改进服务',
 };
 
-/** 平台上限（待确认项 1 的假设值）。 */
+/** 平台上限（待确认项 1 的假设值；异步超时见下方说明）。 */
 export const AGENT_LIMITS = {
   maxConcurrency: 20,
   /** 固定报价上限（11 REQ-001；价格版本与数据库约束同样以此为准，运营字典接入前为常量） */
   maxPriceCredits: 100_000,
   syncTimeoutSeconds: 120,
-  asyncTimeoutSeconds: 600,
+  /** 异步超时的默认上限；部署可用 AGENT_ASYNC_TIMEOUT_MAX_SECONDS 调整（2026-12-25 用户决定） */
+  asyncTimeoutSeconds: 3600,
   maxCapabilities: 5,
   maxTags: 10,
   schemaMaxBytes: 32 * 1024,
   schemaMaxDepth: 8,
 } as const;
+
+/** 异步超时可配置的最大值（24 小时）；运行期执行期限也以它为硬上限（13）。 */
+export const ASYNC_TIMEOUT_HARD_MAX_SECONDS = 86_400;
+
+/** 开发者注册时可用的超时上限（GET /developer/agents/limits）。 */
+export interface AgentLimitsView {
+  syncTimeoutMaxSeconds: number;
+  asyncTimeoutMaxSeconds: number;
+}
 
 export const AGENT_STATUSES = [
   'DRAFT',
@@ -547,7 +557,7 @@ const jsonSchemaField = z.unknown().superRefine((value, ctx) => {
     });
 });
 
-function draftFields(allowInsecure: boolean) {
+function draftFields(allowInsecure: boolean, asyncTimeoutMax: number) {
   const url = (template: boolean) =>
     z
       .string()
@@ -597,7 +607,7 @@ function draftFields(allowInsecure: boolean) {
       .number()
       .int('必须是整数')
       .min(1, '至少 1 秒')
-      .max(AGENT_LIMITS.asyncTimeoutSeconds, `不能超过 ${AGENT_LIMITS.asyncTimeoutSeconds} 秒`),
+      .max(asyncTimeoutMax, `不能超过 ${asyncTimeoutMax} 秒`),
     autoAccept: z.literal(true, 'P0 固定为自动接单'),
     visibility: z.enum(AGENT_VISIBILITIES, '请选择可见性'),
     idempotencySupported: z.boolean(),
@@ -656,8 +666,16 @@ function crossFieldRules(d: Partial<AgentDraft>, ctx: z.RefinementCtx, complete:
 }
 
 /** 按配置创建草稿 Schema：partial 用于草稿保存，complete 用于提交审核与版本冻结。 */
-export function createAgentDraftSchemas(opts: { allowInsecureEndpoints: boolean }) {
-  const shape = draftFields(opts.allowInsecureEndpoints);
+export function createAgentDraftSchemas(opts: {
+  allowInsecureEndpoints: boolean;
+  /** 部署允许的异步超时上限，默认 AGENT_LIMITS.asyncTimeoutSeconds，不超过 24 小时 */
+  asyncTimeoutMaxSeconds?: number;
+}) {
+  const asyncMax = Math.min(
+    opts.asyncTimeoutMaxSeconds ?? AGENT_LIMITS.asyncTimeoutSeconds,
+    ASYNC_TIMEOUT_HARD_MAX_SECONDS,
+  );
+  const shape = draftFields(opts.allowInsecureEndpoints, asyncMax);
   const base = z.object(shape);
   return {
     partial: base
@@ -726,6 +744,7 @@ export const PUBLISH_BLOCKERS = [
   'CREDENTIAL_MISSING',
   'INTERFACE_TEST_MISSING',
   'INTERFACE_TEST_FAILED',
+  'INTERFACE_TEST_PENDING',
   'INTERFACE_TEST_EXPIRED',
   'INTERFACE_TEST_OUTDATED',
   'INTERFACE_TEST_CREDENTIAL_CHANGED',
@@ -739,6 +758,7 @@ export const PUBLISH_BLOCKER_LABELS: Record<PublishBlocker, string> = {
   CREDENTIAL_MISSING: '尚未配置服务访问凭据',
   INTERFACE_TEST_MISSING: '尚未进行接口测试',
   INTERFACE_TEST_FAILED: '最近一次接口测试未通过',
+  INTERFACE_TEST_PENDING: '接口测试的端到端结果仍在等待中',
   INTERFACE_TEST_EXPIRED: '接口测试已超过 24 小时，请重新测试',
   INTERFACE_TEST_OUTDATED: '草稿在接口测试后有修改，请重新测试',
   INTERFACE_TEST_CREDENTIAL_CHANGED: '服务凭据在接口测试后已更换或撤销，请重新测试',

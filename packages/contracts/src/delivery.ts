@@ -1,4 +1,11 @@
-import type { RunEventPayload, RunEventType, RunStatus } from './jobs';
+import { z } from 'zod';
+import {
+  RUN_EVENT_TYPES,
+  runEventPayloadSchema,
+  type RunEventPayload,
+  type RunEventType,
+  type RunStatus,
+} from './jobs';
 
 /**
  * 14 实时事件与成果交付：产物限制、产物视图、SSE 事件结构（PRD §11.3）与保留规则。
@@ -88,6 +95,32 @@ export const RUN_TERMINAL_EVENTS: readonly RunEventType[] = [
 
 /** 请求的序号早于保留窗口（事件已清理）：客户端应重新获取快照，再按 lastSeq 订阅。 */
 export const SNAPSHOT_REQUIRED_EVENT = 'snapshot.required';
+
+/**
+ * SSE 各事件的 data 结构（导出为 infra/docs/events.schema.json，19 CR B-I04）：
+ * 运行事件（id 为序号，event 为空）与控制事件 snapshot.required（event 名即类型，data 为 runId 与已送达的序号）。
+ */
+export const runStreamEventSchema = z
+  .object({
+    eventId: z.string(),
+    sequence: z.number().int(),
+    type: z.enum(RUN_EVENT_TYPES),
+    jobId: z.string(),
+    runId: z.string(),
+    nodeId: z.string().nullable(),
+    timestamp: z.iso.datetime(),
+    data: runEventPayloadSchema.omit({ nodeId: true }),
+  })
+  .meta({ title: 'RunStreamEvent', description: 'SSE 运行事件（id: 序号，无 event 字段）' });
+export const snapshotRequiredEventSchema = z
+  .object({ runId: z.string(), after: z.number().int().min(0) })
+  .strict()
+  .meta({
+    title: SNAPSHOT_REQUIRED_EVENT,
+    description:
+      'SSE 控制事件（event: snapshot.required）：重新获取快照后按 lastSeq 订阅，随后服务端关闭连接',
+  });
+export const runStreamSchemas = z.union([runStreamEventSchema, snapshotRequiredEventSchema]);
 
 /** SSE data 结构（PRD §11.3）：只含授权摘要，nodeId 从载荷提升到顶层。 */
 export interface RunStreamEvent {

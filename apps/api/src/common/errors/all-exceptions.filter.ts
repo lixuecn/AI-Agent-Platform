@@ -121,6 +121,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     if (status >= 500) {
       this.logger.error({ err: exception, requestId }, 'unhandled error');
     }
+    // 错误响应一律禁止缓存：Chrome 对不带缓存头的 410 会按永久有效缓存，临时错误（如产物文件暂不可读）
+    // 修复后浏览器仍不再请求，图片一直显示失败（2026-12-24 本地联调实测）
+    if (!res.headersSent) res.setHeader('Cache-Control', 'no-store');
     res.status(status).json({ ...body, requestId } satisfies ErrorResponse);
   }
 }

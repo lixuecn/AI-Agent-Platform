@@ -195,16 +195,17 @@ export const JOB_LIMITS = {
   quoteTtlMs: 15 * 60_000,
   /** 网络尝试上限（含首次，REQ-008） */
   maxAttempts: 3,
-  /** 状态查询次数上限（REQ-007） */
-  maxPolls: 200,
   /** 轮询间隔上限 */
   maxPollIntervalMs: 60_000,
   /** 满载最长等待（REQ-006.01） */
   saturationWaitMs: 5 * 60_000,
   /** 满载时重新排队的间隔 */
   saturationRetryMs: 3_000,
-  /** 平台允许的最长执行期限（与版本 timeoutSeconds 取较小者） */
-  maxDeadlineMs: 30 * 60_000,
+  /**
+   * 平台允许的最长执行期限（与版本 timeoutSeconds 取较小者）：等于异步超时硬上限 24 小时。
+   * 版本超时在发布时已按部署配置校验，运行期只按硬上限截断（2026-12-25 长任务支持）。
+   */
+  maxDeadlineMs: 24 * 60 * 60_000,
   /** 同步输出文本存库上限（REQ-006.03） */
   maxOutputBytes: 256 * 1024,
   idempotencyTtlMs: 24 * 60 * 60_000,
@@ -466,6 +467,8 @@ export type RecoveryJobData = { kind: 'tick' };
 export type WorkflowControlJobData = { kind: 'advance'; runId: string };
 /** 18：判定成功的核对，向服务方查询一次结果（与状态查询同一队列） */
 export type ReconcileJobData = { kind: 'reconcile'; reconciliationId: string };
+/** 09：接口测试的后台端到端查询（与状态查询同一队列；载荷只含测试记录 ID 与序号） */
+export type AgentTestStatusJobData = { kind: 'agent-test'; recordId: string; pollNo: number };
 
 export const OUTBOX_TOPICS = [
   'agent-dispatch',
@@ -474,6 +477,7 @@ export const OUTBOX_TOPICS = [
   'settlement',
   'workflow-control',
   'invocation-reconcile',
+  'agent-test-status',
 ] as const;
 export type OutboxTopic = (typeof OUTBOX_TOPICS)[number];
 

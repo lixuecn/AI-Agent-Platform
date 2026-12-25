@@ -145,6 +145,7 @@ export function makeDeps(
     attachmentKey: attachmentUrlKey(MASTER),
     artifactKey: artifactUrlKey(MASTER),
     publicApiBaseUrl,
+    credentialWrapper: wrapper,
   };
 }
 

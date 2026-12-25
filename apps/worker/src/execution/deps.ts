@@ -1,7 +1,8 @@
 import type { AgentGateway, GatewayTarget, SafeHttpClient } from '@agent-studio/agent-gateway';
 import { agentTimeoutSeconds, type StorageDriver } from '@agent-studio/contracts';
-import type { PrismaClient } from '@agent-studio/database';
+import type { credentials, PrismaClient } from '@agent-studio/database';
 import type { Logger } from 'pino';
+import { recordCredentialRejection } from '../infra/counters.js';
 
 /** 执行模块依赖（13 DES-005/006/007）。 */
 export interface ExecDeps {
@@ -17,6 +18,8 @@ export interface ExecDeps {
   artifactKey?: Buffer | null;
   /** 外部 Agent 可访问的平台 API 地址（附件读取） */
   publicApiBaseUrl: string;
+  /** 09 长任务支持：接口测试端到端查询按主机解密凭据；未配置主密钥时为空 */
+  credentialWrapper?: credentials.KeyWrapper | null;
   /** 事件事务提交后发布 Run 通知（14 SSE）；失败只告警，订阅方按序号补拉 */
   notify?: (runId: string) => Promise<void>;
 }
@@ -70,6 +73,7 @@ export function alertCredential(
   },
 ): void {
   if (outcome.kind !== 'failed' || !outcome.credentialAlert) return;
+  recordCredentialRejection(ctx.phase);
   logger.warn(
     { alert: 'AGENT_CREDENTIAL_REJECTED', errorCode: outcome.code, ...ctx },
     'agent rejected platform credential',

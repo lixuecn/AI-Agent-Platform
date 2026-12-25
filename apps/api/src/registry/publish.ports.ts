@@ -3,6 +3,8 @@ import type { TransactionClient } from '@agent-studio/database';
 
 export interface InterfaceTestResult {
   passed: boolean;
+  /** 09 长任务支持：端到端结果仍在后台等待 */
+  pending: boolean;
   at: Date;
   /** 测试时的草稿版本：草稿之后再修改，测试结果视为过期。 */
   draftRevision: number;

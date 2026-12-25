@@ -164,3 +164,54 @@ describe('07 REQ-002 草稿注册', () => {
     }
   });
 });
+
+describe('07 长任务支持：异步超时上限可配置', () => {
+  it('默认上限 3600 秒：/limits 返回配置值；超过上限的草稿被拒，3600 可保存；同步仍不超过 120', async () => {
+    const dev = await developer(app, 'limits@example.com');
+    const limits = await dev.agent.get('/api/v1/developer/agents/limits');
+    expect(limits.status).toBe(200);
+    expect(limits.body).toEqual({ syncTimeoutMaxSeconds: 120, asyncTimeoutMaxSeconds: 3600 });
+
+    const over = await createDraft(dev, { ...COMPLETE_DRAFT, timeoutSeconds: 3601 });
+    expect(over.status).toBe(400);
+    expect(fieldPaths(over.body)).toEqual(['timeoutSeconds']);
+    const ok = await createDraft(dev, { ...COMPLETE_DRAFT, timeoutSeconds: 3600 });
+    expect(ok.status).toBe(201);
+    // 原来 600 秒的上限已放宽
+    expect((await createDraft(dev, { ...COMPLETE_DRAFT, timeoutSeconds: 1800 })).status).toBe(201);
+
+    const { statusUrlTemplate: _omit, ...syncDraft } = COMPLETE_DRAFT as Record<string, unknown>;
+    const sync = await createDraft(dev, {
+      ...syncDraft,
+      executionMode: 'sync',
+      timeoutSeconds: 121,
+    });
+    expect(sync.status).toBe(400);
+    expect(fieldPaths(sync.body)).toEqual(['timeoutSeconds']);
+  });
+
+  it('非开发者访问 /limits 403', async () => {
+    const user = await registerUser(app, 'limits-user@example.com');
+    expect((await user.agent.get('/api/v1/developer/agents/limits')).status).toBe(403);
+  });
+});
+
+describe('07 长任务支持：部署配置放宽到 24 小时', () => {
+  let wide: INestApplication;
+  beforeAll(
+    async () => ({ app: wide } = await createTestApp({ AGENT_ASYNC_TIMEOUT_MAX_SECONDS: '86400' })),
+  );
+  afterAll(() => wide.close());
+
+  it('配置 86400 时 /limits 返回 86400，24 小时可保存，超过仍被拒', async () => {
+    await resetState(wide);
+    await seedCapabilities(wide);
+    const dev = await developer(wide, 'wide@example.com');
+    expect((await dev.agent.get('/api/v1/developer/agents/limits')).body).toEqual({
+      syncTimeoutMaxSeconds: 120,
+      asyncTimeoutMaxSeconds: 86400,
+    });
+    expect((await createDraft(dev, { ...COMPLETE_DRAFT, timeoutSeconds: 86400 })).status).toBe(201);
+    expect((await createDraft(dev, { ...COMPLETE_DRAFT, timeoutSeconds: 86401 })).status).toBe(400);
+  });
+});

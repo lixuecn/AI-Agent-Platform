@@ -3,6 +3,7 @@ import { runChannel } from '@agent-studio/contracts';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import {
+  type AgentTestStatusJobData,
   type ArtifactIngestJobData,
   type DispatchJobData,
   QueueName,
@@ -11,6 +12,7 @@ import {
   type StatusJobData,
   type WorkflowControlJobData,
 } from '@agent-studio/contracts';
+import { pollAgentTest } from '../execution/agent-test-poll.js';
 import { ArtifactRetryLater, ingestArtifacts } from '../execution/artifacts.js';
 import { dispatchNode } from '../execution/dispatch.js';
 import { advanceWorkflow } from '../execution/orchestrator.js';
@@ -99,9 +101,16 @@ export async function startExecution(
     closers.push({ name: 'agent-dispatch-worker', close: () => w.close() });
   }
   if (o.statusConcurrency > 0) {
-    const w = new Worker<StatusJobData | ReconcileJobData>(
+    const w = new Worker<StatusJobData | ReconcileJobData | AgentTestStatusJobData>(
       QueueName.AGENT_STATUS,
       async (job) => {
+        // 09 长任务支持：接口测试的后台端到端查询（不涉及 Run，无需通知）
+        if (job.data.kind === 'agent-test') {
+          const { recordId, pollNo } = job.data;
+          const r = await pollAgentTest(deps, recordId, pollNo);
+          logger.debug({ recordId, pollNo, result: r }, 'agent test polled');
+          return;
+        }
         // 18：判定成功的核对，向服务方查询一次结果
         if (job.data.kind === 'reconcile') {
           const { reconciliationId } = job.data;
@@ -142,11 +151,27 @@ export async function startExecution(
         const { nodeRunId } = job.data;
         const n = await deps.db.nodeRun.findUnique({
           where: { id: nodeRunId },
-          select: { runId: true },
+          select: {
+            runId: true,
+            nodeKey: true,
+            run: { select: { jobId: true } },
+            invocation: { select: { id: true } },
+          },
         });
         try {
           const r = await ingestArtifacts(deps, nodeRunId);
-          logger.info({ nodeRunId, result: r }, 'artifact ingest processed');
+          logger.info(
+            {
+              requestId: job.id,
+              jobId: n?.run.jobId,
+              runId: n?.runId,
+              nodeId: n?.nodeKey,
+              invocationId: n?.invocation?.id,
+              nodeRunId,
+              result: r,
+            },
+            'artifact ingest processed',
+          );
         } finally {
           // 部分产物已入库后重试或失败时，已写入的事件同样需要通知
           if (n) await notifyRuns([n.runId]);

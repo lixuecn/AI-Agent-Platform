@@ -6,6 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "contracts:export": "pnpm --filter @agent-studio/contracts contracts:export-schemas && pnpm --filter @agent-studio/api build && node apps/api/scripts/export-openapi.mjs",
     "dev": "node scripts/dev-check.mjs && turbo run dev --concurrency=20",
     "build": "turbo run build",
     "lint": "turbo run lint",
@@ -33,6 +34,10 @@
     "vitest": "^5.1.2"
   },
   "pnpm": {
+    "overrides": {
+      "@prisma/config>effect": "3.22.1",
+      "prisma>mysql2": "3.25.0"
+    },
     "onlyBuiltDependencies": [
       "esbuild",
       "prisma",

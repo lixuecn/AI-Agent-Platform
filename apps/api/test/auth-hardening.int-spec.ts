@@ -71,6 +71,45 @@ describe('02 CR 加固', () => {
   });
 });
 
+describe('19 CR B-S01：反向代理后按真实客户端地址限流（TRUST_PROXY=1）', () => {
+  let proxied: INestApplication;
+  beforeAll(async () => ({ app: proxied } = await createTestApp({ TRUST_PROXY: '1' })));
+  afterAll(() => proxied.close());
+  beforeEach(() => resetState(proxied));
+  // 内层 Nginx 传给 API 的 X-Forwarded-For 只含它确定的客户端地址；客户端直接带来的左侧值不应被采用
+  const register = (xff: string, email: string) =>
+    request(proxied.getHttpServer())
+      .post('/api/v1/auth/register')
+      .set('X-Forwarded-For', xff)
+      .send({ email, password: DEFAULT_PASSWORD });
+
+  it('两个客户端分别计数；最右侧之外的伪造地址无效', async () => {
+    for (let i = 0; i < 10; i++)
+      expect((await register('198.51.100.10', `a${i}@example.com`)).status).toBe(201);
+    expect((await register('198.51.100.10', 'a10@example.com')).status).toBe(429);
+    // 另一个客户端不受影响
+    expect((await register('198.51.100.20', 'b0@example.com')).status).toBe(201);
+    // 在左侧伪造其他地址仍按最右侧（代理确定的）地址计数
+    expect((await register('203.0.113.5, 198.51.100.10', 'spoof@example.com')).status).toBe(429);
+  });
+
+  it('登录失败的按地址限流同样按客户端隔离（按账号的限流另计）', async () => {
+    await registerUser(proxied, 'target@example.com');
+    await registerUser(proxied, 'normal@example.com');
+    const login = (xff: string, email: string, password: string) =>
+      request(proxied.getHttpServer())
+        .post('/api/v1/auth/login')
+        .set('X-Forwarded-For', xff)
+        .send({ email, password });
+    // 攻击者从 A 对 target 连续失败，A 的地址额度用尽
+    for (let i = 0; i < 5; i++)
+      expect((await login('198.51.100.30', 'target@example.com', 'Wrong12345')).status).toBe(401);
+    expect((await login('198.51.100.30', 'normal@example.com', DEFAULT_PASSWORD)).status).toBe(429);
+    // 正常用户从 B 登录自己的账号不受影响
+    expect((await login('198.51.100.40', 'normal@example.com', DEFAULT_PASSWORD)).status).toBe(200);
+  });
+});
+
 describe('头像存储故障返回 503', () => {
   let brokenApp: INestApplication;
   beforeAll(async () => {

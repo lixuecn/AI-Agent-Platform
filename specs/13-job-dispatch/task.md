@@ -69,4 +69,12 @@
 
 ## 后续事项（来自其他目录）
 
-- [x] **取消后迟到的正文**。Run 快照只返回 SUCCEEDED 节点的正文。RESULT_AFTER_CANCEL 的正文留在数据库，接口返回 null，入库中的正文也暂不展示。取消前已成功的子节点仍可查看。来源为 [18](../18-admin-console/task.md) 的后续事项，见[回归证据](design.md#后续修复验收)。
+- [ ] **取消后迟到的正文（临时假设，待产品确认后关闭）**。当前实现（b70232e）：Run 快照只返回 SUCCEEDED 节点的正文；RESULT_AFTER_CANCEL、服务方报告失败、产物入库被拒（ARTIFACT_REJECTED）、结果不明以及入库中节点的正文都留在数据库、接口返回 null；取消前已成功的子节点仍可查看。这是 2026-12-24 用户同意的保守临时假设：PRD FR-14 只规定未交付不收费，用户能否阅读未交付正文、取消后的责任与收费边界（本目录待确认项）尚未确认，确认后再关闭。回归：`delivery.int-spec.ts`（迟到正文、失败、入库被拒、结果不明各一例）。来源为 [18](../18-admin-console/task.md) 的后续事项，19 CR A-I03 指出缺少需求依据。
+
+## 长任务支持（2026-12-25）
+
+- [x] LT-13 执行期限放宽到 24 小时、轮询按期限停止（设计见 [design.md](design.md#长任务支持2026-12-25用户决定)）
+  - 验证：worker 用例（超过 200 次查询但未到期继续轮询、到期转结果不明）；api `jobs-api.int-spec.ts`（单节点期限按版本超时，不截断到 30 分钟）。
+  - 完成证据：worker `agent-test-poll.int-spec.ts`「13 长任务支持」（第 251 次查询仍为 running，执行期限按版本 3600 秒）；原有 `execution.int-spec.ts`「超过执行期限 → UNKNOWN_OUTCOME」继续通过。2026-12-25 本机：`pnpm typecheck` 17/17、`pnpm lint` 17/17 通过；`pnpm test` 中 contracts 72、database 129、workflow-engine 20、agent-runtime 17+8 skipped、web 102、tools 136、agent-gateway 100、service-governance 22、worker 153 全部通过；api 399/405，失败的 6 项单独复跑后通过（见下）。
+- [ ] **到期远程取消（P1，后续）**。到期或用户取消时调用服务方的取消地址（PRD §8 `POST .../cancel`），目前只停止核对并转结果不明。
+- [ ] **状态查询跨越执行期限（来自 09 长任务 CR S-01）**。`status.ts` 只在查询前检查期限，单次查询固定 30 秒超时，期限前发出、期限后返回的成功会进入 `completeSuccess`。需确定口径：迟到成功是否接收（PRD §8.7 未明确），若不接收则查询超时截到剩余期限并在返回后复核期限、转 UNKNOWN_OUTCOME。原有行为，本次未改。

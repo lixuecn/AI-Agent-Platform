@@ -7,11 +7,20 @@ import { AppException } from '../src/common/errors/app-exception.js';
 
 function run(exception: unknown) {
   const json = vi.fn();
-  const res = { status: vi.fn().mockReturnThis(), json, getHeader: () => undefined };
+  const setHeader = vi.fn();
+  const res = {
+    status: vi.fn().mockReturnThis(),
+    json,
+    setHeader,
+    headersSent: false,
+    getHeader: () => undefined,
+  };
   const host = {
     switchToHttp: () => ({ getRequest: () => ({ id: 'req-1' }), getResponse: () => res }),
   } as unknown as ArgumentsHost;
   new AllExceptionsFilter().catch(exception, host);
+  // 错误响应一律不缓存（浏览器会长期缓存无缓存头的 410）
+  expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
   return {
     status: res.status.mock.calls[0]![0] as number,
     body: json.mock.calls[0]![0] as Record<string, unknown>,

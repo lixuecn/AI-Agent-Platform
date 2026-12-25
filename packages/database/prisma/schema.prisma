@@ -52,8 +52,8 @@ model User {
   creditAccount     CreditAccount?
   creditHolds       CreditHold[]
   usageRecords      UsageRecord[]
-  developerProfile  DeveloperProfile?       @relation("DeveloperProfileUser")
-  reviewedProfiles  DeveloperProfile[]      @relation("DeveloperProfileReviewer")
+  developerProfile  DeveloperProfile?          @relation("DeveloperProfileUser")
+  reviewedProfiles  DeveloperProfile[]         @relation("DeveloperProfileReviewer")
   agents            Agent[]
   hostVerifications HostVerification[]
   agentCredentials  AgentCredential[]
@@ -65,7 +65,7 @@ model User {
   artifacts         Artifact[]
   workflows         Workflow[]
   /// 16：验收处理单（经办人）、评价、举报、站内通知
-  handledCases      ReviewCase[]            @relation("ReviewCaseHandler")
+  handledCases      ReviewCase[]               @relation("ReviewCaseHandler")
   agentReviews      AgentReview[]
   reviewReports     ReviewReport[]
   notifications     Notification[]
@@ -571,31 +571,49 @@ enum AgentTestMode {
 
 /// 开发者接口测试记录（09 REQ-004）：逐项结果与脱敏摘要；07 提交审核读取最近一次 CONTRACT 记录。
 model AgentTestRecord {
-  id                String        @id @default(uuid()) @db.Uuid
-  agentId           String        @map("agent_id") @db.Uuid
+  id                String              @id @default(uuid()) @db.Uuid
+  agentId           String              @map("agent_id") @db.Uuid
   /// 测试时的草稿版本：之后草稿再修改，结果视为过期
-  draftRevision     Int           @map("draft_revision")
+  draftRevision     Int                 @map("draft_revision")
   mode              AgentTestMode
   passed            Boolean
   /// 服务返回结果是否标注为模拟（mock）；未拿到结果时为空
   simulated         Boolean?
-  durationMs        Int           @map("duration_ms")
+  durationMs        Int                 @map("duration_ms")
   items             Json
-  requestSummary    Json?         @map("request_summary")
-  responseSummary   Json?         @map("response_summary")
+  requestSummary    Json?               @map("request_summary")
+  responseSummary   Json?               @map("response_summary")
   /// 测试实际使用的凭据与版本：之后凭据替换或撤销，结果不再满足发布前置条件
-  credentialId      String?       @map("credential_id") @db.Uuid
-  credentialVersion Int?          @map("credential_version")
-  createdById       String        @map("created_by_id") @db.Uuid
+  credentialId      String?             @map("credential_id") @db.Uuid
+  credentialVersion Int?                @map("credential_version")
+  createdById       String              @map("created_by_id") @db.Uuid
   /// 测试开始（取得并发锁）的时间：判定“最近一次”与拒绝过期写入都以它为准
-  startedAt         DateTime      @default(now()) @map("started_at") @db.Timestamptz(3)
-  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt         DateTime            @default(now()) @map("started_at") @db.Timestamptz(3)
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// 09 长任务支持：异步任务端到端阶段。PENDING 由 Worker 后台查询到终态；同步或协议测试内已出结果时为空
+  e2eStatus         AgentTestE2eStatus? @map("e2e_status")
+  /// 端到端截止时间 = 测试开始 + 超时秒数
+  e2eDeadline       DateTime?           @map("e2e_deadline") @db.Timestamptz(3)
+  /// 已认领的查询序号（条件递增，重复投递认领不到）
+  e2ePollCount      Int                 @default(0) @map("e2e_poll_count")
+  /// 下一次查询的排期；恢复器据此补投丢失的查询
+  e2eNextPollAt     DateTime?           @map("e2e_next_poll_at") @db.Timestamptz(3)
+  /// 网关目标快照、invocationId、externalTaskId、pollAfterMs、主机与已观察到的状态（不含凭据）
+  e2eState          Json?               @map("e2e_state")
+  completedAt       DateTime?           @map("completed_at") @db.Timestamptz(3)
 
   agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
 
   @@index([agentId, mode, createdAt])
   @@index([agentId, startedAt])
+  @@index([e2eStatus, e2eNextPollAt])
   @@map("agent_test_records")
+}
+
+enum AgentTestE2eStatus {
+  PENDING
+  PASSED
+  FAILED
 }
 
 // ───────────── 10 服务治理 ─────────────
@@ -1099,11 +1117,11 @@ model AgentInvocation {
   finishedAt          DateTime?        @map("finished_at") @db.Timestamptz(3)
   updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  nodeRun      NodeRun                 @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
-  agentVersion AgentVersion            @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
-  attempts     InvocationAttempt[]
-  artifacts    Artifact[]
-  rewards      DeveloperRewardLedger[]
+  nodeRun         NodeRun                    @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
+  agentVersion    AgentVersion               @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
+  attempts        InvocationAttempt[]
+  artifacts       Artifact[]
+  rewards         DeveloperRewardLedger[]
   /// 18：人工核对记录
   reconciliations InvocationReconciliation[]
 
@@ -1505,12 +1523,12 @@ model InvocationReconciliation {
 
 /// 告警确认（18 DES-004）：同一告警键一条，再次确认覆盖；告警在确认之后又出现新的发生时重新显示为未确认。
 model AlertAck {
-  id        String   @id @default(uuid()) @db.Uuid
-  kind      String
-  key       String
-  reason    String
-  actorId   String   @map("actor_id") @db.Uuid
-  ackedAt   DateTime @default(now()) @map("acked_at") @db.Timestamptz(3)
+  id      String   @id @default(uuid()) @db.Uuid
+  kind    String
+  key     String
+  reason  String
+  actorId String   @map("actor_id") @db.Uuid
+  ackedAt DateTime @default(now()) @map("acked_at") @db.Timestamptz(3)
 
   actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
 

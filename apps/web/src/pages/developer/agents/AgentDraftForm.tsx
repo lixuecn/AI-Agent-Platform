@@ -16,6 +16,7 @@ import {
   AGENT_CATEGORY_LABELS,
   AGENT_DRAFT_DEFAULTS,
   AGENT_LIMITS,
+  ASYNC_TIMEOUT_HARD_MAX_SECONDS,
   type AgentDraftInput,
   type CapabilityView,
   createAgentDraftSchemas,
@@ -24,6 +25,7 @@ import {
   PROTOCOL_ARTIFACT_TYPES,
   PROTOCOL_VERSION,
 } from '@agent-studio/contracts';
+import { useAgentLimits } from '../../../features/registry/api';
 import { ApiError } from '../../../lib/api-client';
 
 /** 表单中 Schema 以 JSON 文本编辑，其余字段与草稿一致。 */
@@ -154,7 +156,11 @@ export function applyDraftErrors(form: FormInstance, err: unknown): string[] {
 }
 
 /** 前端预检（宽松：地址规则以服务端配置为准），只检查给定字段。 */
-const lenient = createAgentDraftSchemas({ allowInsecureEndpoints: true }).partial;
+const lenient = createAgentDraftSchemas({
+  allowInsecureEndpoints: true,
+  // 超时上限以服务端部署配置为准，前端只按硬上限预检
+  asyncTimeoutMaxSeconds: ASYNC_TIMEOUT_HARD_MAX_SECONDS,
+}).partial;
 export function precheck(form: FormInstance, fields: readonly string[]): boolean {
   let draft: Record<string, unknown>;
   try {
@@ -219,8 +225,11 @@ export function AgentDraftForm({
   const priceMode = Form.useWatch('priceMode', form);
   const protocol = Form.useWatch('protocolVersion', form);
   const hide = (key: SectionKey) => visible !== undefined && visible !== key;
+  const limits = useAgentLimits();
   const maxTimeout =
-    mode === 'sync' ? AGENT_LIMITS.syncTimeoutSeconds : AGENT_LIMITS.asyncTimeoutSeconds;
+    mode === 'sync'
+      ? (limits.data?.syncTimeoutMaxSeconds ?? AGENT_LIMITS.syncTimeoutSeconds)
+      : (limits.data?.asyncTimeoutMaxSeconds ?? AGENT_LIMITS.asyncTimeoutSeconds);
 
   return (
     <Form

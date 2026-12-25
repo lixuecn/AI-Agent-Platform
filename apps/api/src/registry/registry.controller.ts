@@ -9,6 +9,7 @@ import {
   agentReviewSchema,
   agentRevisionSchema,
   type AgentDetailView,
+  type AgentLimitsView,
   type AdminAgentDetail,
   type AgentSummaryView,
   type CapabilityView,
@@ -54,6 +55,12 @@ export class DeveloperAgentsController {
     @ZodBody(createAgentSchema) body: z.infer<typeof createAgentSchema>,
   ): Promise<AgentDetailView> {
     return this.registry.create(user, body.draft);
+  }
+
+  /** 07 长任务支持：部署允许的超时上限（须在 :id 之前注册） */
+  @Get('limits')
+  limits(): AgentLimitsView {
+    return this.registry.limits();
   }
 
   @Get(':id')

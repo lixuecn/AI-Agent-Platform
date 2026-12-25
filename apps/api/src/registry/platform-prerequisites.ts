@@ -56,7 +56,9 @@ export class PlatformPublishPrerequisites extends PublishPrerequisites {
     const live = host ? await this.credentials.liveCredentialVersion(agentId, host, tx) : null;
     return {
       passed: r.passed,
-      at: r.createdAt,
+      pending: r.e2eStatus === 'PENDING',
+      // 24 小时有效期从结论确定时算：端到端在后台完成的以完成时间为准（CR A-03）
+      at: r.completedAt ?? r.createdAt,
       draftRevision: r.draftRevision,
       credentialCurrent:
         !!live && live.credentialId === r.credentialId && live.version === r.credentialVersion,

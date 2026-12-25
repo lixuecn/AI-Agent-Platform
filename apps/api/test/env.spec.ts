@@ -14,6 +14,18 @@ describe('loadEnv', () => {
     expect(env.STORAGE_DRIVER).toBe('local');
   });
 
+  it('07 长任务支持：异步超时上限默认 3600，取值 120–86400', () => {
+    expect(loadEnv(valid).AGENT_ASYNC_TIMEOUT_MAX_SECONDS).toBe(3600);
+    expect(
+      loadEnv({ ...valid, AGENT_ASYNC_TIMEOUT_MAX_SECONDS: '86400' })
+        .AGENT_ASYNC_TIMEOUT_MAX_SECONDS,
+    ).toBe(86400);
+    for (const bad of ['119', '86401', 'abc'])
+      expect(() => loadEnv({ ...valid, AGENT_ASYNC_TIMEOUT_MAX_SECONDS: bad })).toThrow(
+        ConfigError,
+      );
+  });
+
   it('throws ConfigError naming missing variables without leaking values', () => {
     const secret = 'redis://:super-secret@localhost:6379';
     try {
@@ -74,4 +86,17 @@ describe('loadEnv', () => {
     expect(loadEnv(valid).TRUST_PROXY).toBe(0);
     expect(loadEnv({ ...valid, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
   });
+});
+
+it('19 生产 API 必须拒绝开发出站开关', () => {
+  expect(() =>
+    loadEnv({
+      ...valid,
+      NODE_ENV: 'production',
+      AGENT_ALLOW_INSECURE_ENDPOINTS: 'true',
+      MAIL_TRANSPORT: 'smtp',
+      SMTP_URL: 'smtps://example.com',
+      CREDENTIALS_MASTER_KEY: randomBytes(32).toString('base64'),
+    }),
+  ).toThrow(/AGENT_ALLOW_INSECURE_ENDPOINTS/);
 });

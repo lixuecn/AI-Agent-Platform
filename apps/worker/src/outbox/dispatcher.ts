@@ -17,6 +17,8 @@ export const TOPIC_QUEUE: Record<OutboxTopic, string> = {
   'workflow-control': QueueName.WORKFLOW_CONTROL,
   // 18：核对查询与状态查询同属向服务方查询结果，共用队列与并发
   'invocation-reconcile': QueueName.AGENT_STATUS,
+  // 09 长任务支持：接口测试的后台端到端查询
+  'agent-test-status': QueueName.AGENT_STATUS,
 };
 
 /**

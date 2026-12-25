@@ -141,6 +141,112 @@ describe('18 REQ-002 开发者处置', () => {
     );
   });
 
+  /**
+   * 19 CR A-I01：恢复与撤销的真实数据库事务竞争。外部事务先锁住开发者申请行，按需要的顺序让两个请求
+   * 依次在该行上排队（以 pg_stat_activity 的锁等待数确认已排队），释放后按排队顺序取得锁。
+   */
+  async function raceOnProfile(
+    profileId: string,
+    first: () => Promise<unknown>,
+    second: () => Promise<unknown>,
+  ) {
+    const waiting = async () =>
+      Number(
+        (
+          await db().$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock' AND datname = current_database()`
+        )[0]!.n,
+      );
+    const until = async (n: number) => {
+      for (let i = 0; i < 200 && (await waiting()) < n; i++)
+        await new Promise((r) => setTimeout(r, 25));
+      expect(await waiting()).toBeGreaterThanOrEqual(n);
+    };
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((r) => (locked = r));
+    const holder = db().$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM developer_profiles WHERE id = ${profileId}::uuid FOR UPDATE`;
+        locked();
+        await held;
+      },
+      { timeout: 30_000 },
+    );
+    await isLocked;
+    const base = await waiting();
+    // supertest 请求在 then 时才发出：Promise.resolve 立即触发
+    const a = Promise.resolve(first());
+    await until(base + 1);
+    const b = Promise.resolve(second());
+    await until(base + 2);
+    release();
+    await holder;
+    return Promise.all([a, b]);
+  }
+
+  async function pausedAgent(tag: string) {
+    const dev = await developer(app, `race-${tag}-${Date.now()}@example.com`);
+    const id = await publishViaApi(app, dev);
+    await dev.post(`/api/v1/developer/agents/${id}/pause`).expect(200);
+    const profile = await db().developerProfile.findUniqueOrThrow({
+      where: { userId: dev.userId },
+    });
+    const resume = () => dev.post(`/api/v1/developer/agents/${id}/resume`);
+    const revoke = () =>
+      s.admin
+        .post(`/api/v1/admin/developer-applications/${profile.id}/revoke`)
+        .send({ reason: '违反平台规则' });
+    return { id, profile, resume, revoke };
+  }
+
+  it('19 CR A-I01：撤销先取得申请行锁、恢复排队：恢复复核失败 409，服务仍暂停', async () => {
+    const t = await pausedAgent('revoke-first');
+    const [revoke, resume] = (await raceOnProfile(t.profile.id, t.revoke, t.resume)) as {
+      status: number;
+    }[];
+    expect(revoke!.status).toBe(200);
+    expect(resume!.status).toBe(409);
+    expect((await db().agent.findUniqueOrThrow({ where: { id: t.id } })).status).toBe('PAUSED');
+    expect(await db().auditLog.count({ where: { action: 'agent.resume', resourceId: t.id } })).toBe(
+      0,
+    );
+  });
+
+  it('19 CR A-I01：恢复先取得申请行锁、撤销排队：恢复成功，随后撤销把服务暂停', async () => {
+    const t = await pausedAgent('resume-first');
+    const [resume, revoke] = (await raceOnProfile(t.profile.id, t.resume, t.revoke)) as {
+      status: number;
+    }[];
+    expect(resume!.status).toBe(200);
+    expect(revoke!.status).toBe(200);
+    expect((await db().agent.findUniqueOrThrow({ where: { id: t.id } })).status).toBe('PAUSED');
+    expect(await db().auditLog.count({ where: { action: 'agent.resume', resourceId: t.id } })).toBe(
+      1,
+    );
+    expect(
+      await db().auditLog.findFirst({
+        where: { action: 'developer.revoke', resourceId: t.profile.id },
+      }),
+    ).toMatchObject({ metadata: { pausedAgents: 1 } });
+  });
+
+  it('19 CR A-I01：恢复与撤销同时发起（多次）：无死锁，结束后服务不处于已发布', async () => {
+    for (let i = 0; i < 4; i++) {
+      const t = await pausedAgent(`both-${i}`);
+      const [resume, revoke] = await Promise.all([t.resume(), t.revoke()]);
+      expect(revoke.status).toBe(200);
+      expect([200, 409]).toContain(resume.status);
+      const agent = await db().agent.findUniqueOrThrow({ where: { id: t.id } });
+      expect(agent.status, `第 ${i} 次：恢复 ${resume.status}`).toBe('PAUSED');
+      expect(
+        await db().auditLog.count({ where: { action: 'agent.resume', resourceId: t.id } }),
+      ).toBe(resume.status === 200 ? 1 : 0);
+    }
+  });
+
   it('R2-I01：撤销与首次发布审核并发（多次）：结束后开发者已撤销则其服务不处于已发布', async () => {
     for (let i = 0; i < 4; i++) {
       const dev = await developer(app, `rev-dev-race-${i}-${Date.now()}@example.com`);

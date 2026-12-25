@@ -145,9 +145,18 @@ export class NotificationsController {
   @Post(':id/read')
   @HttpCode(204)
   async read(@CurrentUser() user: AuthUser, @Param('id', uuid()) id: string): Promise<void> {
-    await this.prisma.client.notification.updateMany({
+    const { count } = await this.prisma.client.notification.updateMany({
       where: { id, userId: user.id, readAt: null },
       data: { readAt: new Date() },
     });
+    // 重复标记本人的通知保持幂等，越权与不存在统一 404。
+    if (
+      !count &&
+      !(await this.prisma.client.notification.findFirst({
+        where: { id, userId: user.id },
+        select: { id: true },
+      }))
+    )
+      throw new AppException(ErrorCode.NOT_FOUND, '资源不存在');
   }
 }

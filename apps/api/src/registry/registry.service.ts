@@ -1,7 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   AGENT_DRAFT_DEFAULTS,
+  AGENT_LIMITS,
   type AgentDetailView,
+  type AgentLimitsView,
   type AdminAgentDetail,
   type AgentDraft,
   type AgentDraftInput,
@@ -74,11 +76,23 @@ export class RegistryService {
   ) {
     this.schemas = createAgentDraftSchemas({
       allowInsecureEndpoints: env.NODE_ENV !== 'production' && env.AGENT_ALLOW_INSECURE_ENDPOINTS,
+      asyncTimeoutMaxSeconds: env.AGENT_ASYNC_TIMEOUT_MAX_SECONDS,
     });
+    this.limitsView = {
+      syncTimeoutMaxSeconds: AGENT_LIMITS.syncTimeoutSeconds,
+      asyncTimeoutMaxSeconds: env.AGENT_ASYNC_TIMEOUT_MAX_SECONDS,
+    };
   }
+
+  private readonly limitsView: AgentLimitsView;
 
   private get db() {
     return this.prisma.client;
+  }
+
+  /** 07 长任务支持：部署允许的超时上限（注册表单显示与校验）。 */
+  limits(): AgentLimitsView {
+    return this.limitsView;
   }
 
   async capabilities(): Promise<CapabilityView[]> {
@@ -464,6 +478,7 @@ export class RegistryService {
 
     const test = await this.prerequisites.latestInterfaceTest(row.id, host, db);
     if (!test) add('INTERFACE_TEST_MISSING');
+    else if (test.pending) add('INTERFACE_TEST_PENDING');
     else if (!test.passed) add('INTERFACE_TEST_FAILED');
     else if (Date.now() - test.at.getTime() > INTERFACE_TEST_TTL_MS) add('INTERFACE_TEST_EXPIRED');
     else if (test.draftRevision !== row.draftRevision) add('INTERFACE_TEST_OUTDATED');
@@ -641,7 +656,13 @@ export class RegistryService {
       if (!credentialRef) throw conflict('服务访问凭据未配置或已失效，不能发布');
       // 09：审核期间凭据可能被替换，发布前复核最近一次契约测试（不重新计算 24 小时时效，避免审核排队导致失效）
       const test = await this.prerequisites.latestInterfaceTest(id, host, tx);
-      if (!test?.passed || test.draftRevision !== row.draftRevision || !test.credentialCurrent)
+      // 端到端仍在等待的测试不能作为发布依据（CR A-01：不依赖 PENDING 时 passed 为 false）
+      if (
+        !test?.passed ||
+        test.pending ||
+        test.draftRevision !== row.draftRevision ||
+        !test.credentialCurrent
+      )
         throw conflict('服务凭据或草稿在接口测试后已变更，请开发者重新测试后再提交');
       const unknown = await this.unknownCapabilities(parsed.data.capabilityIds, tx);
       if (unknown.length > 0) throw conflict(`能力不存在或已停用：${unknown.join('、')}`);

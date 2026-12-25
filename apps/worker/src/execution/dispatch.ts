@@ -351,6 +351,14 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
   const attemptNo = inv.attemptCount + 1;
   const requestId = randomUUID();
   const invId = inv.id;
+  const trace = {
+    requestId,
+    jobId: run.jobId,
+    runId: run.id,
+    nodeId: node.nodeKey,
+    invocationId: invId,
+  };
+  logger.info(trace, 'dispatch claimed');
   const seen = { status: inv.status, attemptCount: inv.attemptCount };
   const mayHaveExecuted = inv.mayHaveExecuted;
   const firstSend = inv.attemptCount === 0;
@@ -482,6 +490,7 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
     };
   } else
     try {
+      logger.info(trace, 'invocation sending');
       outcome = await deps.gateway.invoke({
         target,
         invocationId: invId,

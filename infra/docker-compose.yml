@@ -40,6 +40,8 @@ services:
       # 产物下载地址前缀：本项目的平台应用在宿主机运行，默认 localhost；
       # 调用方也在 compose 网络内时设为 http://provider:3005
       PUBLIC_BASE_URL: ${PROVIDER_PUBLIC_BASE_URL:-http://localhost:3005}
+      # 本地联调：产物地址是 http://localhost，按开发环境启动（镜像默认 production 要求 https）
+      NODE_ENV: development
     ports:
       - '127.0.0.1:3005:3005'
     volumes:

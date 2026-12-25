@@ -530,7 +530,10 @@ export class JobsService {
       },
       { maxWait: 5_000, timeout: 20_000 },
     );
-    if (result.runId) await this.notify(result.runId);
+    if (result.runId) {
+      this.logger.log({ jobId: result.response.jobId, runId: result.runId }, 'job accepted');
+      await this.notify(result.runId);
+    }
     return result.response;
   }
 

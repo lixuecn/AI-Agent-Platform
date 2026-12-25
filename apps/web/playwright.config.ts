@@ -1,9 +1,12 @@
 import { randomBytes } from 'node:crypto';
+import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 import { rootEnv } from '../../vitest.env.mjs';
 import { VERIFICATION_STUB_FILE } from './e2e/verification-stub';
 
 const env = rootEnv();
+/** API 与 Worker 共用的产物/附件目录：用绝对路径，不依赖各进程的启动目录。 */
+const E2E_STORAGE_DIR = path.resolve(import.meta.dirname, '../../.local/e2e-storage');
 const API_PORT = 3100;
 const WEB_PORT = 4173;
 /** 09 接口测试：另起一组允许本地 http 地址的 API/web（AGENT_ALLOW_INSECURE_ENDPOINTS），其余用例仍按生产规则。 */
@@ -18,6 +21,8 @@ process.env.E2E_CREDENTIALS_MASTER_KEY ??= randomBytes(32).toString('base64');
 /** E2E：API 使用测试库监听 3100，web 以 vite preview 运行并把 /api 代理到 3100（01 DES-008）。 */
 export default defineConfig({
   testDir: 'e2e',
+  // 演示发布真实可匹配的服务，使用独立一次 globalSetup，避免污染其他模板测试。
+  testIgnore: process.env.STUDIO_DEMO ? [] : ['**/demo-v2.spec.ts', '**/capacity.spec.ts'],
   globalSetup: './e2e/global-setup.ts',
   fullyParallel: false,
   retries: process.env.CI ? 1 : 0,
@@ -37,7 +42,7 @@ export default defineConfig({
         PORT: String(API_PORT),
         LOG_LEVEL: 'warn',
         DATABASE_URL: env.DATABASE_URL_TEST ?? '',
-        STORAGE_LOCAL_DIR: '../../.local/e2e-storage',
+        STORAGE_LOCAL_DIR: E2E_STORAGE_DIR,
         MAIL_TRANSPORT: 'log',
         REDIS_URL: env.REDIS_URL_TEST ?? '',
         CREDENTIALS_MASTER_KEY: process.env.E2E_CREDENTIALS_MASTER_KEY,
@@ -56,7 +61,7 @@ export default defineConfig({
         PORT: String(INSECURE_API_PORT),
         LOG_LEVEL: 'warn',
         DATABASE_URL: env.DATABASE_URL_TEST ?? '',
-        STORAGE_LOCAL_DIR: '../../.local/e2e-storage',
+        STORAGE_LOCAL_DIR: E2E_STORAGE_DIR,
         MAIL_TRANSPORT: 'log',
         REDIS_URL: env.REDIS_URL_TEST ?? '',
         CREDENTIALS_MASTER_KEY: process.env.E2E_CREDENTIALS_MASTER_KEY,
@@ -87,9 +92,10 @@ export default defineConfig({
       env: {
         AGENT_SERVICE_TOKEN: PROVIDER_TOKEN,
         PORT: String(PROVIDER_PORT),
+        PUBLIC_BASE_URL: `http://127.0.0.1:${PROVIDER_PORT}`,
         HOST: '127.0.0.1',
         DATA_DIR: '../../.local/e2e-provider',
-        MOCK_IMAGE_DELAY_MS: '200',
+        MOCK_IMAGE_DELAY_MS: process.env.STUDIO_DEMO ? '2000' : '200',
       },
     },
   ],

@@ -13,9 +13,12 @@ import {
   type GatewayTarget,
   INTERFACE_TEST_MAX_MS,
   runInterfaceTest,
+  type E2eState,
+  e2eDelayMs,
+  settleE2eItems,
   SafeHttpClient,
 } from '@agent-studio/agent-gateway';
-import type { Prisma } from '@agent-studio/database';
+import { type Prisma, runs } from '@agent-studio/database';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { assertAccessible } from '../auth/ownership.js';
@@ -42,6 +45,8 @@ type RecordRow = {
   requestSummary: unknown;
   responseSummary: unknown;
   createdAt: Date;
+  e2eStatus: 'PENDING' | 'PASSED' | 'FAILED' | null;
+  e2eDeadline: Date | null;
 };
 
 const toView = (r: RecordRow, currentRevision: number): AgentTestRecordView => ({
@@ -56,11 +61,15 @@ const toView = (r: RecordRow, currentRevision: number): AgentTestRecordView => (
   request: r.requestSummary,
   response: r.responseSummary,
   createdAt: r.createdAt.toISOString(),
+  e2eStatus: r.e2eStatus,
+  e2eDeadline: r.e2eDeadline?.toISOString() ?? null,
 });
 
 /**
- * 开发者接口测试（09 REQ-004）：在请求内同步完成（总时限 min(timeoutSeconds, 120) 秒），
+ * 开发者接口测试（09 REQ-004）：协议测试在请求内完成（总时限 min(timeoutSeconds, 120) 秒），
  * 逐项结果与脱敏摘要写入 agent_test_records，07 提交审核读取最近一次契约测试。
+ * 异步任务在协议测试内未到终态时，记录为端到端 PENDING，同事务写 Outbox 由 Worker 后台查询到终态
+ * 或截止时间（测试开始 + 超时秒数；2026-12-25 长任务支持）。
  */
 @Injectable()
 export class AgentTestsService {
@@ -78,6 +87,7 @@ export class AgentTestsService {
   ) {
     this.schemas = createAgentDraftSchemas({
       allowInsecureEndpoints: env.NODE_ENV !== 'production' && env.AGENT_ALLOW_INSECURE_ENDPOINTS,
+      asyncTimeoutMaxSeconds: env.AGENT_ASYNC_TIMEOUT_MAX_SECONDS,
     });
   }
 
@@ -192,15 +202,41 @@ export class AgentTestsService {
         });
         if (newer > 0)
           throw new AppException(ErrorCode.CONFLICT, '已有更新的测试结果，本次结果未保存');
+        const e2eDeadline = new Date(startedAt.getTime() + target.timeoutSeconds * 1000);
+        // 首次后台查询与 Worker 后续排期同一规则：不晚于截止前的余量（CR I-03）
+        const firstDelay = report.pendingE2e
+          ? e2eDelayMs(report.pendingE2e.pollAfterMs, 1, e2eDeadline.getTime())
+          : null;
+        // 协议测试结束时期限已耗尽：直接判端到端超时，不再排期
+        const expired = !!report.pendingE2e && firstDelay === null;
+        const settled = expired
+          ? settleE2eItems(report.items, {
+              kind: 'ended',
+              reason: `未在 ${target.timeoutSeconds} 秒内到达终态`,
+            })
+          : { items: report.items, passed: report.passed };
+        const pending = expired ? null : report.pendingE2e;
+        const e2eState: E2eState | null = pending ? { ...pending, target, host } : null;
         const created = await tx.agentTestRecord.create({
           data: {
+            ...(pending
+              ? {
+                  e2eStatus: 'PENDING' as const,
+                  e2eDeadline,
+                  e2eNextPollAt: new Date(Date.now() + (firstDelay ?? 0)),
+                  e2eState: e2eState as unknown as Prisma.InputJsonValue,
+                }
+              : {
+                  completedAt: new Date(),
+                  ...(expired ? { e2eStatus: 'FAILED' as const, e2eDeadline } : {}),
+                }),
             agentId,
             draftRevision: agent.draftRevision,
             mode: input.mode === 'contract' ? 'CONTRACT' : 'SAMPLE',
-            passed: report.passed,
+            passed: settled.passed,
             simulated: report.simulated,
             durationMs: report.durationMs,
-            items: report.items as unknown as Prisma.InputJsonValue,
+            items: settled.items as unknown as Prisma.InputJsonValue,
             requestSummary: report.request as Prisma.InputJsonValue,
             responseSummary: (report.response ?? undefined) as Prisma.InputJsonValue | undefined,
             startedAt,
@@ -209,6 +245,14 @@ export class AgentTestsService {
             createdById: user.id,
           },
         });
+        if (pending)
+          await runs.enqueueOutbox(
+            tx,
+            'agent-test-status',
+            { kind: 'agent-test', recordId: created.id, pollNo: 1 },
+            `agent-test:${created.id}:1`,
+            firstDelay ?? 0,
+          );
         await this.audit.record(
           {
             actorId: user.id,
@@ -218,7 +262,8 @@ export class AgentTestsService {
             metadata: {
               testId: created.id,
               mode: input.mode,
-              passed: report.passed,
+              passed: settled.passed,
+              e2ePending: !!pending,
               draftRevision: agent.draftRevision,
             },
           },

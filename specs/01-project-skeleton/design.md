@@ -54,7 +54,7 @@
   - 验证方式：集成测试 `packages/database/test/migrate.int-spec.ts`（迁移后表存在）、`seed.int-spec.ts`（执行两次计数不变）。
   - 完成证据：TASK-003 完成；迁移、种子、测试库保护测试 7/7 通过。Prisma 锁定 7.10.1：`prisma-client` 生成器（输出 `src/generated/prisma`，ESM）、`prisma.config.ts` 提供连接串、`@prisma/adapter-pg` 驱动适配器，tsup 开启 `shims`。与设计的差异：未建 `db:reset:test` 脚本，测试由 globalSetup 执行 `migrate deploy` 并在用例中调用 `resetDatabase`；测试库保护为库名以 `_test` 结尾且不等于 `DATABASE_URL`。
 - [x] DES-006 对象存储（关联 REQ-006）
-  - 实现方案：接口类型定义在 `packages/contracts`；实现放在 `packages/agent-runtime/src/storage/`，供 api（附件上传、产物下载）与 worker（产物写入）共同引用。PRD §7.4 未列存储包，因此不新增包，选用运行时包是因为产物写入是主要使用方。`LocalStorageDriver`（根目录 `STORAGE_LOCAL_DIR`，`path.resolve` 后校验仍在根目录内）；`S3StorageDriver`（@aws-sdk/client-s3，`forcePathStyle` 可配）。`assertSafeKey()` 拒绝 `..`、`/` 开头、`\\`。
+  - 实现方案：接口类型定义在 `packages/contracts`；实现放在 `packages/agent-runtime/src/storage/`，供 api（附件上传、产物下载）与 worker（产物写入）共同引用。PRD §7.4 未列存储包，因此不新增包，选用运行时包是因为产物写入是主要使用方。`LocalStorageDriver`（根目录 `STORAGE_LOCAL_DIR`，`path.resolve` 后校验仍在根目录内；相对路径由 `resolveLocalStorageDir` 按 pnpm 工作区根目录解析，见下方 2026-12-24 修复记录）；`S3StorageDriver`（@aws-sdk/client-s3，`forcePathStyle` 可配）。`assertSafeKey()` 拒绝 `..`、`/` 开头、`\\`。
   - 涉及文件：`packages/contracts/src/storage.ts`、`packages/agent-runtime/src/storage/{index.ts,local-driver.ts,s3-driver.ts,keys.ts}`（均新增）。
   - 接口与数据变化：环境变量 `STORAGE_DRIVER`、`STORAGE_LOCAL_DIR`、`S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`。
   - 验证方式：`packages/agent-runtime/test/storage.contract.spec.ts` 对两种驱动运行同一契约（s3 无配置时 `skip` 并输出原因）。

@@ -10,7 +10,9 @@ import {
   JOB_LIMITS,
   runChannel,
   type RunEventType,
+  runStreamEventSchema,
   SESSION_COOKIE,
+  snapshotRequiredEventSchema,
   type StorageDriver,
 } from '@agent-studio/contracts';
 import { artifactUrlKey, signedArtifactUrl } from '@agent-studio/agent-runtime';
@@ -219,6 +221,8 @@ describe('14 REQ-002 SSE 事件流', () => {
     const firstFive = seqs(head).slice(0, 5);
     expect(firstFive).toEqual([1, 2, 3, 4, 5]);
     const sample = JSON.parse(head[1]!.data);
+    // 实际运行事件符合导出的 Schema（19 CR B-I04）
+    runStreamEventSchema.parse(sample);
     expect(sample).toMatchObject({
       eventId: `${runId}-2`,
       sequence: 2,
@@ -336,6 +340,11 @@ describe('14 REQ-002 SSE 事件流', () => {
     const s = await open(user, `/api/v1/runs/${runId}/events?after=2`);
     await s.ended;
     expect(s.events.map((e) => e.event)).toEqual(['snapshot.required']);
+    // 实际数据符合导出的控制事件 Schema（19 CR B-I04）
+    expect(snapshotRequiredEventSchema.parse(JSON.parse(s.events[0]!.data!))).toEqual({
+      runId,
+      after: 2,
+    });
     const snap = await user.agent.get(`/api/v1/runs/${runId}`);
     expect(snap.status).toBe(200);
     expect(snap.body).toMatchObject({ status: 'FAILED', events: [] });
@@ -578,6 +587,24 @@ describe('14 REQ-003 / REQ-005 快照与产物交付', () => {
     );
   });
 
+  // 19 CR A-I03：未交付节点的正文可见性（临时假设：只有 SUCCEEDED 节点返回正文，见 13/16 task.md 后续事项）
+  it.each([
+    ['服务方报告失败', 'FAILED', 'AGENT_TASK_FAILED', 'FAILED'],
+    ['产物入库被拒', 'FAILED', 'ARTIFACT_REJECTED', 'FAILED'],
+    ['结果不明', 'WAITING_EXTERNAL', null, 'UNKNOWN_OUTCOME'],
+  ] as const)('%s的节点不返回正文（仍在库内留存）', async (_name, status, errorCode, runStatus) => {
+    const { runId, node } = await acceptedRun();
+    const outputText = `未交付正文-${status}-${errorCode ?? 'none'}`;
+    await db().nodeRun.update({ where: { id: node.id }, data: { status, errorCode, outputText } });
+    await db().run.update({ where: { id: runId }, data: { status: runStatus } });
+    const snap = await user.agent.get(`/api/v1/runs/${runId}`).expect(200);
+    expect(snap.body.nodes[0]).toMatchObject({ status, outputText: null });
+    expect(snap.text).not.toContain(outputText);
+    expect((await db().nodeRun.findUniqueOrThrow({ where: { id: node.id } })).outputText).toBe(
+      outputText,
+    );
+  });
+
   it('Run 取消前已成功的子成果仍可读取', async () => {
     const { runId, node } = await acceptedRun();
     const path = `/api/v1/runs/${runId}`;
@@ -669,6 +696,8 @@ describe('14 REQ-003 / REQ-005 快照与产物交付', () => {
     await r.storage.delete(r.md.storageKey!);
     const gone = await get(user, r.md.id);
     expect(gone.status).toBe(410);
+    // Chrome 会永久缓存不带缓存头的 410：文件恢复后图片仍显示失败（2026-12-24 本地联调）
+    expect(gone.headers['cache-control']).toBe('no-store');
   });
 
   it('15 CR S-03：下游服务读取上游产物（agent-content）：有效签名 200 + 安全头；换产物、篡改、过期、未入库 404；对象缺失 410；不需要会话', async () => {
@@ -720,6 +749,8 @@ describe('14 REQ-003 / REQ-005 快照与产物交付', () => {
     // 对象缺失
     await r.storage.delete(r.md.storageKey!);
     const md = urlOf(r.md.id);
-    expect((await fetch(md.path, md.exp, md.sig)).status).toBe(410);
+    const gone = await fetch(md.path, md.exp, md.sig);
+    expect(gone.status).toBe(410);
+    expect(gone.headers['cache-control']).toBe('no-store');
   });
 });

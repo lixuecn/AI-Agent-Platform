@@ -98,3 +98,15 @@
 2026-12-23 运行 `pnpm --filter @agent-studio/api test:int admin-review registry-lifecycle registry-api verification admin-access`，51 项通过。`apps/api/test/admin-review.int-spec.ts` 固定守卫通过后撤销先提交的顺序，断言恢复失败、服务保持暂停且无恢复审计，并对比管理员与开发者详情的返回范围。contracts、api、web 类型检查和变更代码 ESLint 通过，api、web、worker 及依赖构建 10/10 通过。
 
 Playwright 运行 `admin.spec.ts` 和 `developer-agents.spec.ts`，Chromium 7/7 通过，覆盖管理员审核发布及开发者草稿操作。
+
+## 长任务支持（2026-12-25，用户决定）
+
+背景：qwen-image-3.0 单张出图 80–120 秒，视频类更长。原来的异步超时上限写死 600 秒（待确认项 1 的假设值），长任务注册不了。用户决定：默认上限 3600 秒，可配置，最高 24 小时。接入测试与派发的配套改动见 [09](../09-agent-gateway/design.md#长任务支持2026-12-25用户决定)、[13](../13-job-dispatch/design.md#长任务支持2026-12-25用户决定)。
+
+- 规则（本目录是定义方）：
+  - `AGENT_LIMITS.asyncTimeoutSeconds` 改为默认值 3600；新增硬上限 `ASYNC_TIMEOUT_HARD_MAX_SECONDS = 86400`。同步上限 120 秒不变。
+  - API 环境变量 `AGENT_ASYNC_TIMEOUT_MAX_SECONDS`（默认 3600，取值 120–86400）决定部署实际允许的异步上限。`createAgentDraftSchemas` 增加 `asyncTimeoutMaxSeconds` 选项，草稿保存与提交审核都按它校验。
+  - 新增 `GET /developer/agents/limits`，返回 `{ syncTimeoutMaxSeconds, asyncTimeoutMaxSeconds }`。注册表单按它显示上限与校验；接口失败时表单按默认值 3600 显示，最终以服务端校验为准。
+  - 已发布版本不受之后调低配置的影响：版本的超时在发布时已校验，运行期只按硬上限截断（见 13）。
+- 涉及文件：`packages/contracts/src/registry.ts`、`apps/api/src/config/env.ts`、`apps/api/src/registry/registry.{controller,service}.ts`、`apps/api/src/agent-tests/agent-tests.service.ts`、`apps/web/src/features/registry/api.ts`、`apps/web/src/pages/developer/agents/AgentDraftForm.tsx`、`.env.example`。
+- 状态（2026-12-25）：已实现并通过本机全量测试与真实服务验证，证据见 [task.md](task.md) LT-07；Codex CR 第 1 轮不通过（8 项已修复），第 2 轮通过（2026-12-25），记录见 [09 task.md](../09-agent-gateway/task.md#长任务支持-cr-记录)。

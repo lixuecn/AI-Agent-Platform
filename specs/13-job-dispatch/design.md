@@ -129,3 +129,13 @@
 
 - [x] **取消后迟到的正文**。Run 快照只返回 SUCCEEDED 节点的正文。RESULT_AFTER_CANCEL 的正文留在数据库，接口返回 null，入库中的正文也暂不展示。取消前已成功的子节点仍可查看。
 - 2026-12-23 API 集成测试 `delivery.int-spec.ts`、`jobs-api.int-spec.ts` 和两组 acceptance 用例共 56 项通过。Worker 的 `reconcile.int-spec.ts` 和 `workflow-run.int-spec.ts` 按 `取消|R2-S03` 筛选，15 项通过，44 项未运行，覆盖核对成功后释放冻结及部分交付结算。
+
+## 长任务支持（2026-12-25，用户决定）
+
+上限配置见 [07](../07-agent-registry/design.md#长任务支持2026-12-25用户决定)，接口测试见 [09](../09-agent-gateway/design.md#长任务支持2026-12-25用户决定)。
+
+- 执行期限：`JOB_LIMITS.maxDeadlineMs` 由 30 分钟改为硬上限 24 小时。单节点任务的期限 = 版本超时秒数（发布时已按部署配置校验），不再被 30 分钟截断。工作流的总期限仍受 15 的 `WORKFLOW_MAX_TIMEOUT_MS` 约束，见 15 后续事项。
+- 轮询：去掉“最多 200 次”（`JOB_LIMITS.maxPolls`），只按执行期限停止。间隔沿用 `pollDelayMs`：从服务方的 pollAfterMs 开始每次乘 1.5，限制在 1–60 秒；24 小时任务约 1440 次查询。
+- 到期处理不变：超过期限仍未完成 → 结果不明（UNKNOWN_OUTCOME），按 PRD §8.7、AT-16 核对或人工处理，不重复派单或扣费。
+- 远程取消不在本次范围：PRD §8 把取消接口列为 P1，平台目前没有调用取消地址。记为后续事项。
+- 状态（2026-12-25）：已实现并通过本机全量测试与真实服务验证，证据见 [task.md](task.md) LT-13；Codex CR 第 1 轮不通过（8 项已修复），第 2 轮通过（2026-12-25），记录见 [09 task.md](../09-agent-gateway/task.md#长任务支持-cr-记录)。

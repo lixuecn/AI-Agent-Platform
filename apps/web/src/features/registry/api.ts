@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type {
+  AgentLimitsView,
   AgentMonitorView,
   AgentDetailView,
   AgentTestRecordView,
@@ -198,17 +199,50 @@ export function useRevokeCredential(id: string) {
   });
 }
 
-/** 接口测试记录（09 REQ-004）：最近 10 次。 */
-export function useAgentTests(id: string) {
+/** 07 长任务支持：部署允许的超时上限（注册表单显示与校验）。 */
+export function useAgentLimits() {
   const scope = useScope();
   return useQuery({
-    queryKey: [...REGISTRY_KEY, scope, 'tests', id],
-    queryFn: () => api.get<AgentTestRecordView[]>(`/developer/agents/${id}/tests`),
+    queryKey: [...REGISTRY_KEY, scope, 'limits'],
+    queryFn: () => api.get<AgentLimitsView>('/developer/agents/limits'),
     enabled: !!scope,
+    staleTime: 5 * 60_000,
   });
 }
 
-/** 运行接口测试：在请求内同步完成（最长约 2 分钟）；完成后刷新记录与提交前置条件。 */
+/** 端到端结果在后台等待时的刷新间隔 */
+export const AGENT_TEST_PENDING_REFETCH_MS = 5_000;
+
+/**
+ * 接口测试记录（09 REQ-004）：最近 10 次。
+ * 有端到端仍在等待的记录时每 5 秒刷新；等待结束后刷新 Agent 详情（提交前置条件随之变化）。
+ */
+export function useAgentTests(id: string) {
+  const qc = useQueryClient();
+  const scope = useScope();
+  const query = useQuery({
+    queryKey: [...REGISTRY_KEY, scope, 'tests', id],
+    queryFn: () => api.get<AgentTestRecordView[]>(`/developer/agents/${id}/tests`),
+    enabled: !!scope,
+    refetchInterval: (q) =>
+      q.state.data?.some((r) => r.e2eStatus === 'PENDING') ? AGENT_TEST_PENDING_REFETCH_MS : false,
+  });
+  // 跟踪等待中的记录 ID：任一条结束（不论同时是否有新的等待记录）都刷新 Agent 详情（CR A-02）
+  const pendingIds = (query.data ?? [])
+    .filter((r) => r.e2eStatus === 'PENDING')
+    .map((r) => r.id)
+    .join(',');
+  const prev = useRef(pendingIds);
+  useEffect(() => {
+    const now = new Set(pendingIds ? pendingIds.split(',') : []);
+    if (prev.current && prev.current.split(',').some((rid) => !now.has(rid)))
+      void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
+    prev.current = pendingIds;
+  }, [pendingIds, qc, scope, id]);
+  return query;
+}
+
+/** 运行接口测试：协议测试在请求内完成（最长约 2 分钟），异步端到端在后台继续；完成后刷新记录与提交前置条件。 */
 export function useRunAgentTest(id: string) {
   const qc = useQueryClient();
   const scope = useScope();

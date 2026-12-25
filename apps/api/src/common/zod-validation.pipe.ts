@@ -6,7 +6,7 @@ import { AppException } from './errors/app-exception.js';
 /** 按 Zod schema 校验输入（01 REQ-002.07）。 */
 @Injectable()
 export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
-  constructor(private readonly schema: ZodType<T>) {}
+  constructor(readonly schema: ZodType<T>) {}
 
   transform(value: unknown): T {
     const result = this.schema.safeParse(value);

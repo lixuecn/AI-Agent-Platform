@@ -12,3 +12,4 @@ test-results/
 storage-data/
 *.log
 packages/database/src/generated/
+*.tsbuildinfo

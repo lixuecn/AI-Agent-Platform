@@ -22,7 +22,7 @@ const serviceEntry = path.resolve(
 );
 
 /** 以子进程启动 05 示例服务（mock 模式），从日志读取实际端口。 */
-async function startProvider(): Promise<{ url: string; child: ChildProcess }> {
+async function startProvider(imageDelayMs = 100): Promise<{ url: string; child: ChildProcess }> {
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', serviceEntry], {
     env: {
       PATH: process.env.PATH,
@@ -30,7 +30,7 @@ async function startProvider(): Promise<{ url: string; child: ChildProcess }> {
       PORT: '0',
       HOST: '127.0.0.1',
       DATA_DIR: mkdtempSync(path.join(os.tmpdir(), 'api-provider-')),
-      MOCK_IMAGE_DELAY_MS: '100',
+      MOCK_IMAGE_DELAY_MS: String(imageDelayMs),
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -79,9 +79,13 @@ function syncDraft() {
 }
 
 /** 开发者 + 已验证主机 + 已配置凭据的同步服务。 */
-async function readyAgent(email: string, secret = TOKEN) {
+async function readyAgent(
+  email: string,
+  secret = TOKEN,
+  draft: Record<string, unknown> = syncDraft(),
+) {
   const dev = await developer(app, email);
-  const { body } = await createDraft(dev, syncDraft());
+  const { body } = await createDraft(dev, draft);
   const url = `/api/v1/developer/agents/${body.id as string}`;
   await verifyHost(dev);
   const put = await dev
@@ -303,5 +307,107 @@ describe('09 REQ-004 开发者接口测试（API）', () => {
     expect(
       (await dev.post(`${myUrl}/test`).send({ mode: 'contract', input: {}, token: 'x' })).status,
     ).toBe(400);
+  });
+});
+
+describe('09 长任务支持：协议测试后转入后台端到端（API）', () => {
+  let slow: { url: string; child: ChildProcess };
+  beforeAll(async () => {
+    slow = await startProvider(600_000);
+  }, 30_000);
+  afterAll(() => {
+    slow?.child.kill('SIGTERM');
+  });
+  const asyncDraft = () => ({
+    ...syncDraft(),
+    executionMode: 'async',
+    executeUrl: `${slow.url}/agents/image/tasks`,
+    statusUrlTemplate: `${slow.url}/agents/image/tasks/{externalTaskId}`,
+    healthUrl: `${slow.url}/health`,
+    timeoutSeconds: 1800,
+    allowedArtifactTypes: ['image'],
+  });
+
+  it('慢任务：协议检查通过后记录为 PENDING 并写 Outbox；端到端进行中不能提交审核；快照不含凭据', async () => {
+    const { dev, id, url } = await readyAgent('long@example.com', TOKEN, asyncDraft());
+    const t0 = Date.now();
+    const res = await runTest(dev, url, 'contract', { prompt: '一段很长的视频' });
+    expect(res.status).toBe(200);
+    // 不再等到 120 秒测试时限：受理后约 15 秒的等待窗口结束即返回
+    expect(Date.now() - t0).toBeLessThan(40_000);
+    expect(res.body).toMatchObject({ passed: false, e2eStatus: 'PENDING' });
+    const items = Object.fromEntries(
+      (res.body.items as { id: string; status: string }[]).map((i) => [i.id, i.status]),
+    );
+    expect(items).toMatchObject({
+      execute: 'passed',
+      'async.status': 'passed',
+      'async.terminal': 'pending',
+      'output.schema': 'pending',
+      'idempotency.replay': 'passed',
+      'async.not_found': 'passed',
+    });
+    expect(Object.values(items)).not.toContain('failed');
+
+    const row = await prismaOf(app).agentTestRecord.findFirstOrThrow({ where: { agentId: id } });
+    expect(row.e2eStatus).toBe('PENDING');
+    expect(row.completedAt).toBeNull();
+    expect(row.e2eDeadline!.getTime() - row.startedAt.getTime()).toBe(1800_000);
+    expect(row.e2eNextPollAt).not.toBeNull();
+    const state = row.e2eState as {
+      externalTaskId: string;
+      host: string;
+      target: { statusUrlTemplate: string };
+    };
+    expect(state.host).toBe(HOST);
+    expect(state.externalTaskId).toBeTruthy();
+    expect(state.target.statusUrlTemplate).toBe(asyncDraft().statusUrlTemplate);
+    expect(JSON.stringify(row)).not.toContain(TOKEN);
+    expect(res.body.e2eDeadline).toBe(row.e2eDeadline!.toISOString());
+
+    const outbox = await prismaOf(app).outboxEvent.findMany({
+      where: { topic: 'agent-test-status' },
+    });
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]).toMatchObject({
+      dedupKey: `agent-test:${row.id}:1`,
+      payload: { kind: 'agent-test', recordId: row.id, pollNo: 1 },
+    });
+
+    const codes = await blockers(dev, url);
+    expect(codes).toContain('INTERFACE_TEST_PENDING');
+    expect(codes).not.toContain('INTERFACE_TEST_FAILED');
+    const list = (await dev.agent.get(`${url}/tests`)).body as { e2eStatus: string }[];
+    expect(list[0]!.e2eStatus).toBe('PENDING');
+
+    // Worker 写回通过后，前置条件不再报告接口测试问题
+    await prismaOf(app).agentTestRecord.update({
+      where: { id: row.id },
+      data: { e2eStatus: 'PASSED', passed: true, completedAt: new Date() },
+    });
+    expect((await blockers(dev, url)).filter((c) => c.startsWith('INTERFACE_TEST'))).toEqual([]);
+    // CR A-03：24 小时有效期从端到端完成时算（协议测试结束于 25 小时前，完成于刚才）
+    await prismaOf(app).agentTestRecord.update({
+      where: { id: row.id },
+      data: { createdAt: new Date(Date.now() - 25 * 3600_000) },
+    });
+    expect(await blockers(dev, url)).not.toContain('INTERFACE_TEST_EXPIRED');
+  }, 60_000);
+
+  it('协议测试内已到终态的异步服务：不写 Outbox，e2eStatus 为空', async () => {
+    const draft = {
+      ...asyncDraft(),
+      executeUrl: `${provider.url}/agents/image/tasks`,
+      statusUrlTemplate: `${provider.url}/agents/image/tasks/{externalTaskId}`,
+      healthUrl: `${provider.url}/health`,
+    };
+    const { dev, url } = await readyAgent('fast@example.com', TOKEN, draft);
+    const res = await runTest(dev, url, 'contract', { prompt: '一张图' });
+    expect(res.body).toMatchObject({ passed: true, e2eStatus: null });
+    expect(await prismaOf(app).outboxEvent.count({ where: { topic: 'agent-test-status' } })).toBe(
+      0,
+    );
+    const row = await prismaOf(app).agentTestRecord.findFirstOrThrow();
+    expect(row.completedAt).not.toBeNull();
   });
 });

@@ -53,3 +53,33 @@
   7. 409 未校验错误结构。
   - 修复时另发现并修复一处：自定义正则引擎缺少 `toString`，导致 Ajv 串用正则（已加回归测试）。
 - 已达 CR 上限（2 轮），回归由全量测试覆盖：`pnpm test`、`pnpm test:e2e`（35 项）、`pnpm test:provider`（46 项）全部通过。
+
+## 长任务支持（2026-12-25）
+
+- [x] LT-09 接口测试拆成协议测试与后台端到端（设计见 [design.md](design.md#长任务支持2026-12-25用户决定)）
+  - 验证：
+    - `interface-test.int-spec.ts`：慢任务协议测试通过且端到端为 pending；15 秒内完成的直接出结果；状态响应非法时失败。
+    - worker 端到端用例：成功、输出不合法、服务方失败、超过截止时间、凭据替换、被新测试取代、重复投递只查询一次、恢复器补投。
+    - api `agent-test.int-spec.ts`：写入 PENDING 记录与 Outbox；端到端进行中不能提交审核。
+    - web `TestPanel` 用例：pending 状态显示。
+    - 真实服务：ImageGeneration（qwen-image-3.0）接口测试通过。
+  - 完成证据：gateway `interface-test-long.int-spec.ts` 4 项、`interface-test.int-spec.ts` 12 项；worker `agent-test-poll.int-spec.ts` 9 项（退避与重复投递、成功、输出不合法、服务方失败、5xx 重试、截止、排期不晚于截止、凭据更换与撤销、被新测试取代、恢复器补投）；api `agent-test.int-spec.ts`「09 长任务支持」2 项；web `test-panel.spec.tsx` 2 项。真实服务：本机 ImageGeneration（qwen-plus 改写 + qwen-image-3.0 出图，超时 300 秒）契约测试，协议测试 15.3 秒返回（端到端 PENDING，其余 10 项通过），后台端到端 83.7 秒到终态，12 项全部通过，提交前置条件清空。2026-12-25 本机：`pnpm typecheck` 17/17、`pnpm lint` 17/17 通过；`pnpm test` 中 contracts 72、database 129、workflow-engine 20、agent-runtime 17+8 skipped、web 102、tools 136、agent-gateway 100、service-governance 22、worker 153 全部通过；api 399/405，失败的 6 项单独复跑后通过（见下）。
+
+### 长任务支持 CR 记录
+
+- 第 1 轮（Codex，2026-12-25）：不通过，1 严重、4 重要、3 建议，全部核实成立并修复：
+  - S-01 截止时间之后返回的成功仍可通过：Worker 查询超时截到剩余期限；写回事务内复核绝对截止时间，迟到的成功改判“未在 N 秒内到达终态”。回归：`agent-test-poll.int-spec.ts`「CR S-01」2 例。正式派发 `status.ts` 的同类“查询前检查”是 13 原有行为，记为 13 后续事项，本次不改。
+  - I-01 查询期间凭据更换或新测试落库仍写回通过：写回事务锁 Agent 行，复核同模式更新测试与当前凭据版本。回归：「CR I-01」2 例。
+  - I-02 15 秒窗口没限制状态查询：每次查询组合窗口截止信号；窗口用尽且已观察到合法状态时直接转后台，窗口中止的查询不判失败。回归：`interface-test-long.int-spec.ts`「CR I-02」。
+  - I-03 首次排期可能晚于截止：新增共用 `e2eDelayMs`（不晚于截止前 1 秒，期限耗尽返回 null），API 首次排期与 Worker 后续排期都用它；协议测试结束时期限已耗尽直接判端到端失败。回归：「CR I-03」单元用例与 Worker 排期用例。
+  - I-04 服务方回显凭据时快照会明文保存：`externalTaskId` 含平台凭据时状态项判失败、不转后台。回归：「CR I-04」。
+  - A-01 `approve()` 显式拒绝 PENDING；回归：`registry-lifecycle.int-spec.ts`「CR A-01」与提交前置条件 PENDING 用例。
+  - A-02 前端按等待记录 ID 集合判断结束并刷新 Agent 详情。
+  - A-03 24 小时有效期改从 `completedAt ?? createdAt` 算；回归：`agent-test.int-spec.ts` 慢任务用例。
+  - 反向验证：去掉 Worker 写回复核与查询超时截断后「CR S-01」「CR I-01」共 3 例失败，恢复后 14/14 通过。
+  - 修复后本机验证（2026-12-25）：`pnpm typecheck` 17/17、`pnpm lint` 17/17；`pnpm test` 全部通过（contracts 72、database 129、agent-runtime 17+8 skipped、workflow-engine 20、web 102、tools 136、agent-gateway 103、service-governance 22、worker 157、api 406），运行时临时注释本机 `.env` 的两个联调开关，跑完恢复并重启 `pnpm dev`。真实服务复测：协议测试 15.2 秒返回，端到端 118.1 秒通过（旧规则下会撞 120 秒上限），提交前置条件清空。
+- 第 2 轮（Codex 复验，2026-12-25）：**通过**。8 项全部判定已修复，无阻塞；Codex 用内存模拟执行源码边界检查 22/22 通过，集成测试未独立复跑（沙箱限制），本机全量测试结果见上。
+  - 后续事项（不阻塞）：
+    - [ ] F-01 凭据撤销与端到端写回的并发边界：撤销路径锁凭据行，Worker 写回时 `liveCredentialVersion` 为普通读取，撤销恰好在读取后、写回前提交时测试仍可能写成通过（发布环节另有当前凭据复核，未发现绕过发布的路径；未复现）。建议统一锁策略并补真实数据库并发测试。
+    - [ ] F-02 排期余量与实际投递时间：`e2eDelayMs` 预留 1 秒，但 BullMQ 延迟从 Outbox 实际入队时算，Outbox 积压超过 1 秒可能错过截止前最后一次查询。建议按绝对计划时间折算入队延迟。
+    - F-03 正式派发跨截止时间：见 [13 后续事项](../13-job-dispatch/task.md)。
