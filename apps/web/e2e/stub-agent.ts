@@ -22,6 +22,8 @@ export interface Reply {
   fail?: { code: string; message: string };
   /** 收到请求后直接断开连接（请求已发出、没有响应：平台判为结果不明，18 E2E） */
   drop?: boolean;
+  /** 21：直接返回该 HTTP 状态（如 401：服务拒绝平台凭据，确定未执行） */
+  httpStatus?: number;
 }
 
 export interface StubAgent {
@@ -54,6 +56,11 @@ export async function startStubAgent(): Promise<StubAgent> {
         const r = reply;
         if (r.drop) {
           req.socket.destroy();
+          return;
+        }
+        if (r.httpStatus) {
+          res.writeHead(r.httpStatus, { 'content-type': 'application/json' });
+          res.end('{}');
           return;
         }
         setTimeout(() => {
@@ -112,6 +119,7 @@ export async function publishStubAgent(
   stub: StubAgent,
   tag: string,
   capabilities: string[] = ['text.copywrite'],
+  priceCredits = 20,
 ): Promise<string> {
   const prisma = createPrismaClient(rootEnv().DATABASE_URL_TEST!);
   try {
@@ -173,7 +181,7 @@ export async function publishStubAgent(
         executionMode: 'sync',
         visibility: 'PUBLIC',
         priceMode: 'fixed',
-        priceCredits: 20,
+        priceCredits,
         limits: { maxConcurrency: 3, timeoutSeconds: 60 },
         dataPolicy: 'task-input-only',
         credentialRef: cred.credentialRef,

@@ -173,6 +173,10 @@ export const MATCH_FILTER_REASONS = [
   'OVER_BUDGET',
   'MODE_MISMATCH',
   'DATA_POLICY',
+  /** 21：熔断开启（或半开且探测调用已被占用） */
+  'CIRCUIT_OPEN',
+  /** 21：故障切换时排除本节点已使用过的服务 */
+  'EXCLUDED',
 ] as const;
 export type MatchFilterReason = (typeof MATCH_FILTER_REASONS)[number];
 export const MATCH_FILTER_REASON_LABELS: Record<MatchFilterReason, string> = {
@@ -183,6 +187,8 @@ export const MATCH_FILTER_REASON_LABELS: Record<MatchFilterReason, string> = {
   OVER_BUDGET: '超预算',
   MODE_MISMATCH: '执行模式不符',
   DATA_POLICY: '数据声明超出允许范围',
+  CIRCUIT_OPEN: '熔断中',
+  EXCLUDED: '已排除',
 };
 
 export const matchRequestSchema = z.object({
@@ -196,6 +202,8 @@ export const matchRequestSchema = z.object({
   executionMode: z.enum(EXECUTION_MODES).optional(),
   dataScope: z.enum(DATA_POLICIES).optional(),
   viewerId: z.string().uuid().nullable().optional(),
+  /** 21：排除的服务（故障切换时排除本节点已使用过的服务） */
+  excludeAgentIds: z.array(z.string().uuid()).max(20).optional(),
 });
 export type MatchRequest = z.infer<typeof matchRequestSchema>;
 

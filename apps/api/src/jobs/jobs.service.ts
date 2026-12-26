@@ -261,6 +261,7 @@ export class JobsService {
         availableCredits: available,
         dataRecipients: recipients,
         requiresConfirmation: true,
+        mode: req.mode === 'agent' ? 'agent' : 'auto',
       };
     };
     // 报价写入可由调用方放进自己的短事务（重新执行：与幂等记录同事务提交）
@@ -360,6 +361,7 @@ export class JobsService {
         availableCredits: available,
         dataRecipients: recipients,
         requiresConfirmation: true,
+        mode: 'template',
         workflow: {
           workflowId: plan.version.workflowId,
           versionId: plan.version.id,
@@ -778,6 +780,8 @@ export class JobsService {
         quoteId: quote.id,
         recipients: recipients as unknown as Prisma.InputJsonValue,
         confirmedAt: now,
+        // 21：下单时允许自动切换到价格不高、数据政策不更宽松的兼容服务；指定服务的任务只发确认请求（D-02）
+        allowAutoSwitch: quote.mode !== 'AGENT' && body.allowAutoSwitch === true,
       },
     });
     await tx.quote.update({ where: { id: quote.id }, data: { status: 'USED', usedAt: now } });
@@ -854,7 +858,7 @@ export class JobsService {
   }
 
   /** 事件提交后发布通知（14 SSE 订阅）；失败不影响业务（客户端可按序号补拉）。 */
-  private async notify(runId: string): Promise<void> {
+  async notify(runId: string): Promise<void> {
     try {
       const run = await this.db.run.findUnique({
         where: { id: runId },

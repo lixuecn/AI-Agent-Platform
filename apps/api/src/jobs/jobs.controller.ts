@@ -29,7 +29,10 @@ import {
   type QuoteRequestParsed,
   quoteRequestSchema,
   type QuoteView,
+  type ResolveSwitchRequestInput,
+  resolveSwitchRequestSchema,
   type RunView,
+  type SwitchRequestView,
 } from '@agent-studio/contracts';
 import type { AuthUser } from '../auth/auth.types.js';
 import { CurrentUser, Public, SkipSession } from '../auth/decorators.js';
@@ -39,6 +42,7 @@ import { AttachmentsService } from './attachments.service.js';
 import { idempotencyKey } from './idempotency.js';
 import { JobsQueryService } from './jobs-query.service.js';
 import { JobsService } from './jobs.service.js';
+import { SwitchRequestsService } from './switch-requests.service.js';
 
 const uuid = () =>
   new ParseUUIDPipe({
@@ -105,6 +109,7 @@ export class RunsController {
   constructor(
     private readonly jobs: JobsService,
     private readonly query: JobsQueryService,
+    private readonly switches: SwitchRequestsService,
   ) {}
 
   @Get(':id')
@@ -116,6 +121,37 @@ export class RunsController {
   @HttpCode(200)
   cancel(@CurrentUser() user: AuthUser, @Param('id', uuid()) id: string) {
     return this.jobs.cancel(user, id);
+  }
+
+  /** 21：本次执行的切换确认请求（含已处理的） */
+  @Get(':id/switch-requests')
+  switchRequests(
+    @CurrentUser() user: AuthUser,
+    @Param('id', uuid()) id: string,
+  ): Promise<SwitchRequestView[]> {
+    return this.switches.list(user, id);
+  }
+}
+
+/** 切换确认（21 REQ-003）：确认 / 拒绝，幂等。 */
+@Controller('switch-requests')
+export class SwitchRequestsController {
+  constructor(private readonly switches: SwitchRequestsService) {}
+
+  @Post(':id/confirm')
+  @HttpCode(200)
+  confirm(
+    @CurrentUser() user: AuthUser,
+    @Param('id', uuid()) id: string,
+    @Body(new ZodValidationPipe(resolveSwitchRequestSchema)) body: ResolveSwitchRequestInput,
+  ): Promise<SwitchRequestView> {
+    return this.switches.resolve(user, id, 'confirm', body.expectedExtraHoldCredits);
+  }
+
+  @Post(':id/reject')
+  @HttpCode(200)
+  reject(@CurrentUser() user: AuthUser, @Param('id', uuid()) id: string): Promise<SwitchRequestView> {
+    return this.switches.resolve(user, id, 'reject');
   }
 }
 

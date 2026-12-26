@@ -22,6 +22,10 @@ export const TOPIC_QUEUE: Record<OutboxTopic, string> = {
   // 20：回调 Inbox 处理（终态确认查询、流式片段刷写）与远程取消，都是对外部调用状态的推进
   'agent-webhook': QueueName.AGENT_STATUS,
   'agent-cancel': QueueName.AGENT_STATUS,
+  // 21：调用结果写入后的熔断评估（轻量查询，与状态推进同队列）
+  'agent-breaker': QueueName.AGENT_STATUS,
+  // 21：故障切换属于编排推进（模板与单服务任务共用）
+  'node-failover': QueueName.WORKFLOW_CONTROL,
 };
 
 /**

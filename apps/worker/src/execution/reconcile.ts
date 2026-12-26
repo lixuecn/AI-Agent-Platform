@@ -49,7 +49,8 @@ export async function applyReconcile(
       },
     },
   });
-  const node = inv.nodeRun;
+  // 21：只有终态调用会被故障切换取代（脱离节点，数据库约束保证），这里的调用一定挂在节点上
+  const node = inv.nodeRun!;
   const reject = (rejectReason: string) =>
     db.$transaction(async (tx) => {
       const run = await runs.lockRun(tx, node.runId);

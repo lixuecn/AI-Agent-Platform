@@ -1,9 +1,13 @@
 import { isIdempotent } from '@agent-studio/agent-gateway';
 import { JOB_LIMITS } from '@agent-studio/contracts';
-import { reconciliations, runs, webhooks } from '@agent-studio/database';
+import { failover, reconciliations, runs, webhooks } from '@agent-studio/database';
 import {
+  dueBreakerProbes,
+  evaluateBreaker,
   expireStaleLeases,
+  halfOpenWithProbe,
   LeaseError,
+  probeBreaker,
   releaseReconciledLease,
 } from '@agent-studio/service-governance';
 import type { ExecDeps } from './deps.js';
@@ -31,6 +35,10 @@ export interface RecoveryReport {
   retests: number;
   /** 20：补投长时间未处理的回调事件与流式片段刷写 */
   webhooks: number;
+  /** 21：补投丢失的故障切换、过期的切换确认请求、熔断冷却到期的健康探测 */
+  failovers: number;
+  expiredSwitches: number;
+  breakerProbes: number;
   cancelled: number;
   expiredQuotes: number;
   orphans: number;
@@ -59,6 +67,9 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     reconciles: 0,
     retests: 0,
     webhooks: 0,
+    failovers: 0,
+    expiredSwitches: 0,
+    breakerProbes: 0,
     cancelled: 0,
     expiredQuotes: 0,
     orphans: 0,
@@ -116,7 +127,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
           db,
           'agent-dispatch',
           { kind: 'dispatch', nodeRunId: inv.nodeRunId },
-          `dispatch:${inv.nodeRunId}:align:a${inv.attemptCount}:t${token}`,
+          `dispatch:${inv.nodeRunId}:align:i${inv.id}:a${inv.attemptCount}:t${token}`,
         );
       continue;
     }
@@ -128,7 +139,8 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
       if (await releaseCounted(deps, lease.invocationId, token)) report.released += 1;
       continue;
     }
-    const node = inv.nodeRun;
+    // 21：只有终态调用会被故障切换取代（脱离节点，数据库约束保证），这里的调用一定挂在节点上
+    const node = inv.nodeRun!;
     const ref = { id: inv.id, nodeRunId: node.id, nodeKey: node.nodeKey, leaseFence: token };
     if (inv.status === 'PREPARED' || inv.status === 'RETRY_WAIT') {
       const released = await releaseCounted(deps, inv.id, token);
@@ -180,7 +192,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
           tx,
           'agent-dispatch',
           { kind: 'dispatch', nodeRunId: node.id },
-          `dispatch:${node.id}:r${inv.attemptCount}`,
+          `dispatch:${node.id}:r:i${inv.id}:a${inv.attemptCount}`,
         );
         report.replayed += 1;
         report.runIds.push(run.id);
@@ -293,6 +305,9 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
 
   await webhooks.destroyExpiredWebhookSecrets(db, new Date(now));
 
+  // 21：故障切换与熔断
+  await recoverFailover(deps, report, now, lostBefore);
+
   // 补投丢失的产物入库（14）：调用已成功、节点仍在处理中，且
   // - 有待处理产物长时间没有进展、当前无人领取（处理者中断或任务丢失），或
   // - 已没有待处理产物但节点未推进（兜底：入库后收尾未完成，CR B-01）；最近有入库任务时不补投
@@ -347,7 +362,11 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
         { deadlineAt: { lt: new Date(now) }, errorCode: null },
         {
           updatedAt: { lt: lostBefore },
-          nodeRuns: { none: { status: { in: ['READY', 'RUNNING', 'WAITING_EXTERNAL'] } } },
+          nodeRuns: {
+            none: {
+              status: { in: ['READY', 'RUNNING', 'WAITING_EXTERNAL', 'WAITING_CONFIRMATION'] },
+            },
+          },
         },
         // 失败中（标记已写入）但仍有待停止的节点：失败推进或停止推进丢失时补投，否则 Run 无法收尾（R2-B02）
         {
@@ -447,6 +466,81 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
   report.orphans = await cleanupOrphanAttachments(deps, now);
   return report;
 }
+
+/**
+ * 21 恢复：
+ * - 调用已确定失败、节点仍未结束且长时间没有变化（切换任务丢失或重试用尽被移除）→ 补投切换任务（处理器锁内复核，幂等）；
+ * - 过期的待确认切换请求 → 按原失败处理；
+ * - 冷却到期的熔断 → 健康探测（成功半开、失败加倍冷却）；占着探测资格的半开熔断 → 补做评估（探测调用被取消时释放资格）。
+ */
+async function recoverFailover(
+  deps: ExecDeps,
+  report: RecoveryReport,
+  now: number,
+  lostBefore: Date,
+): Promise<void> {
+  const { db } = deps;
+  const waiting = await db.nodeRun.findMany({
+    where: {
+      status: { in: ['READY', 'RUNNING', 'WAITING_EXTERNAL'] },
+      updatedAt: { lt: lostBefore },
+      invocation: { status: 'FAILED' },
+    },
+    select: { id: true, invocation: { select: { id: true } } },
+    take: 100,
+  });
+  for (const n of waiting) {
+    const invId = n.invocation!.id;
+    const recent = await db.outboxEvent.count({
+      where: {
+        dedupKey: { startsWith: `failover:${invId}` },
+        OR: [{ status: 'PENDING' }, { createdAt: { gt: lostBefore } }],
+      },
+    });
+    if (recent > 0) continue;
+    await runs.enqueueOutbox(
+      db,
+      'node-failover',
+      { kind: 'failover', nodeRunId: n.id, invocationId: invId },
+      `failover:${invId}:rec:${now}`,
+    );
+    report.failovers += 1;
+  }
+
+  const expired = await db.switchRequest.findMany({
+    where: { status: 'PENDING', expiresAt: { lte: new Date(now) } },
+    orderBy: { expiresAt: 'asc' },
+    select: { id: true },
+    take: 100,
+  });
+  for (const r of expired) {
+    const runId = await failover.expireSwitchRequest(db, r.id);
+    if (runId) {
+      report.expiredSwitches += 1;
+      report.runIds.push(runId);
+    }
+  }
+
+  // 健康探测分批并发（每个探测有自己的超时与写回复核）：全部超时也不会把恢复器拖住几分钟（CR21 A-01）
+  const due = await dueBreakerProbes(db);
+  for (let i = 0; i < due.length; i += BREAKER_PROBE_CONCURRENCY) {
+    const batch = due.slice(i, i + BREAKER_PROBE_CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map((agentId) => probeBreaker({ db, client: deps.client }, agentId)),
+    );
+    settled.forEach((r, k) => {
+      if (r.status === 'fulfilled') report.breakerProbes += 1;
+      else
+        deps.logger.warn(
+          { err: (r.reason as Error)?.message, agentId: batch[k] },
+          'breaker probe failed',
+        );
+    });
+  }
+  for (const agentId of await halfOpenWithProbe(db)) await evaluateBreaker(db, agentId);
+}
+
+const BREAKER_PROBE_CONCURRENCY = 10;
 
 /** 24 小时未关联任务、且不在有效报价中的附件：删除记录与对象（REQ-003）。 */
 export async function cleanupOrphanAttachments(deps: ExecDeps, now = Date.now()): Promise<number> {

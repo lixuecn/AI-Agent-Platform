@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   type AgentMonitorQuery,
+  BREAKER_LIMITS,
   type AgentMonitorView,
   MONITOR_DEFAULT_RANGE_MS,
   MONITOR_MAX_CHECKS,
@@ -46,7 +47,8 @@ export class GovernanceService {
         to.getTime() - MONITOR_MAX_RANGE_MS,
       ),
     );
-    const [state, checks, occupancy, limit, metrics, hourly] = await Promise.all([
+    const [state, checks, occupancy, limit, metrics, hourly, breaker, breakerEvents] =
+      await Promise.all([
       this.db.agentHealthState.findUnique({ where: { agentId: owned.id } }),
       this.db.agentHealthCheck.findMany({
         where: { agentId: owned.id, observedAt: { gte: from, lte: to } },
@@ -57,6 +59,12 @@ export class GovernanceService {
       owned.currentVersionId ? concurrencyLimit(this.db, owned.id) : Promise.resolve(null),
       metricsSummary(this.db, owned.id, from, to),
       metricsHourly(this.db, owned.id, from, to),
+      this.db.agentBreaker.findUnique({ where: { agentId: owned.id } }),
+      this.db.agentBreakerEvent.findMany({
+        where: { agentId: owned.id },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 20,
+      }),
     ]);
     const checksTruncated = checks.length > MONITOR_MAX_CHECKS;
     if (checksTruncated) checks.length = MONITOR_MAX_CHECKS;
@@ -88,6 +96,19 @@ export class GovernanceService {
       concurrency: { ...occupancy, limit },
       metrics,
       hourly,
+      breaker: {
+        state: breaker?.state ?? 'CLOSED',
+        reason: breaker?.reason ?? null,
+        openUntil: breaker?.openUntil?.toISOString() ?? null,
+        cooldownMs: breaker?.cooldownMs ?? BREAKER_LIMITS.cooldownMs,
+        events: breakerEvents.map((e) => ({
+          fromState: e.fromState,
+          toState: e.toState,
+          reason: e.reason,
+          snapshot: (e.snapshot ?? {}) as Record<string, unknown>,
+          createdAt: e.createdAt.toISOString(),
+        })),
+      },
     };
   }
 }

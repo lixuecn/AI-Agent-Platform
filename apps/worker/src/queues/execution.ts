@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import {
   type AgentTestStatusJobData,
+  type BreakerJobData,
   type ArtifactIngestJobData,
   type DeltaFlushJobData,
   type RemoteCancelJobData,
@@ -18,6 +19,8 @@ import {
 import { pollAgentTest } from '../execution/agent-test-poll.js';
 import { ArtifactRetryLater, ingestArtifacts } from '../execution/artifacts.js';
 import { dispatchNode } from '../execution/dispatch.js';
+import { handleFailover } from '../execution/failover.js';
+import { evaluateBreaker } from '@agent-studio/service-governance';
 import { advanceWorkflow } from '../execution/orchestrator.js';
 import type { ExecDeps } from '../execution/deps.js';
 import { RECOVERY_TICK_MS, recoverOnce } from '../execution/recovery.js';
@@ -113,9 +116,16 @@ export async function startExecution(
       | WebhookJobData
       | DeltaFlushJobData
       | RemoteCancelJobData
+      | BreakerJobData
     >(
       QueueName.AGENT_STATUS,
       async (job) => {
+        // 21：调用结果写入后的熔断评估（不涉及 Run 事件）
+        if (job.data.kind === 'breaker') {
+          const state = await evaluateBreaker(deps.db, job.data.agentId);
+          logger.debug({ agentId: job.data.agentId, state }, 'breaker evaluated');
+          return;
+        }
         // 20：回调 Inbox（终态以立即查询确认）、流式片段刷写、远程取消
         if (job.data.kind === 'webhook') {
           const r = await processWebhookEvent(deps, job.data.webhookEventId);
@@ -166,7 +176,7 @@ export async function startExecution(
             where: { id: job.data.invocationId },
             select: { nodeRun: { select: { runId: true } } },
           });
-          if (inv) await notifyRuns([inv.nodeRun.runId]);
+          if (inv?.nodeRun) await notifyRuns([inv.nodeRun.runId]);
         }
       },
       { connection: o.workerConnection, concurrency: o.statusConcurrency },
@@ -224,6 +234,18 @@ export async function startExecution(
     const w = new Worker<WorkflowControlJobData>(
       QueueName.WORKFLOW_CONTROL,
       async (job) => {
+        // 21：故障切换（单服务与模板任务共用；事务外匹配，锁内复核后切换、请求确认或按失败收尾）
+        if (job.data.kind === 'failover') {
+          const r = await handleFailover(deps, job.data.nodeRunId, job.data.invocationId);
+          if (r !== 'skipped') {
+            const n = await deps.db.nodeRun.findUnique({
+              where: { id: job.data.nodeRunId },
+              select: { runId: true },
+            });
+            if (n) await notifyRuns([n.runId]);
+          }
+          return;
+        }
         const r = await advanceWorkflow(deps, job.data.runId);
         logger.info({ runId: job.data.runId, result: r }, 'workflow advanced');
       },

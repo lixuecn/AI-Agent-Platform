@@ -102,7 +102,9 @@ describe('13 REQ-006 同步调用', () => {
     expect(s.lease!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 60_000);
     const heldToken = s.lease!.fencingToken;
     expect(
-      await db.outboxEvent.count({ where: { dedupKey: `dispatch:${ids.nodeRunId}:a2` } }),
+      await db.outboxEvent.count({
+        where: { dedupKey: `dispatch:${ids.nodeRunId}:i${s.inv!.id}:a2` },
+      }),
     ).toBe(1);
     expect(await dispatchNode(deps, ids.nodeRunId)).toBe('retry');
     expect(await dispatchNode(deps, ids.nodeRunId)).toBe('succeeded');

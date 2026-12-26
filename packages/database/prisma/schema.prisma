@@ -389,6 +389,9 @@ model Agent {
   credential     AgentCredential?
   /// 20：回调签名密钥（当前版本 + 轮换宽限期内的旧版本）
   webhookSecrets AgentWebhookSecret[]
+  /// 21：熔断状态与状态变化记录
+  breaker        AgentBreaker?
+  breakerEvents  AgentBreakerEvent[]
   testRecords    AgentTestRecord[]
   healthState    AgentHealthState?
   healthChecks   AgentHealthCheck[]
@@ -887,6 +890,8 @@ enum NodeRunStatus {
   READY
   RUNNING
   WAITING_EXTERNAL
+  /// 21：切换到超出授权范围的候选，等待用户确认
+  WAITING_CONFIRMATION
   SUCCEEDED
   FAILED
   SKIPPED
@@ -911,6 +916,8 @@ enum AssignmentStatus {
   DECLINED
   EXPIRED
   CANCELLED
+  /// 21：故障切换后被新分配取代
+  REPLACED
 }
 
 /// 14 产物扫描状态：PENDING 入库中（不可见）、CLEAN 可交付、REJECTED 已拒绝（不可见）
@@ -976,6 +983,8 @@ model QuoteItem {
   serviceCredits Int      @map("service_credits")
   score          Float?
   reasons        Json     @default("[]")
+  /// 21：故障切换产生的报价项修订（0 为原报价项）
+  revision       Int      @default(0)
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   quote        Quote                   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
@@ -984,7 +993,7 @@ model QuoteItem {
   assignments  TaskAssignment[]
   rewards      DeveloperRewardLedger[]
 
-  @@unique([quoteId, subtaskKey])
+  @@unique([quoteId, subtaskKey, revision])
   @@map("quote_items")
 }
 
@@ -1053,6 +1062,8 @@ model TaskAssignment {
   score          Float?
   reasons        Json             @default("[]")
   status         AssignmentStatus @default(PROPOSED)
+  /// 21：同一 Run、同一子任务的第几次分配（0 为受理时的分配，故障切换递增）
+  attempt        Int              @default(0)
   acceptedAt     DateTime?        @map("accepted_at") @db.Timestamptz(3)
   createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -1062,7 +1073,7 @@ model TaskAssignment {
   agentVersion AgentVersion @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
   nodeRuns     NodeRun[]
 
-  @@unique([runId, subtaskId])
+  @@unique([runId, subtaskId, attempt])
   @@map("task_assignments")
 }
 
@@ -1095,6 +1106,8 @@ model Run {
   events      RunEvent[]
   consent     DataConsent?
   artifacts   Artifact[]
+  /// 21：切换确认请求
+  switchRequests SwitchRequest[]
   /// 16：本 Run 的验收处理单；作为重做新 Run 被引用
   reviewCase  ReviewCase?      @relation("ReviewCaseRun")
   redoOf      ReviewCase?      @relation("ReviewCaseNewRun")
@@ -1140,10 +1153,16 @@ model NodeRun {
   /// 15：产物字段（键 → 上游产物 ID），发送前换成短期读取地址
   inputArtifacts Json? @map("input_artifacts")
 
-  run          Run              @relation(fields: [runId], references: [id], onDelete: Restrict)
-  assignment   TaskAssignment   @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
-  invocation   AgentInvocation?
-  artifactRows Artifact[]
+  /// 21：已切换次数（每个节点最多 2 次）
+  switchCount  Int              @default(0) @map("switch_count")
+
+  run                  Run               @relation(fields: [runId], references: [id], onDelete: Restrict)
+  assignment           TaskAssignment    @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  invocation           AgentInvocation?
+  /// 21：被切换取代的历史调用
+  replacedInvocations  AgentInvocation[] @relation("ReplacedInvocations")
+  switchRequests       SwitchRequest[]
+  artifactRows         Artifact[]
 
   @@unique([runId, nodeKey])
   @@index([status, updatedAt])
@@ -1153,7 +1172,10 @@ model NodeRun {
 /// 外部调用（REQ-006）：调用前持久化；幂等键 = invocationId，所有尝试不变。
 model AgentInvocation {
   id                  String           @id @default(uuid()) @db.Uuid
-  nodeRunId           String           @unique @map("node_run_id") @db.Uuid
+  /// 当前节点的调用（一对一）；21 故障切换后原调用置空并记入 replacedNodeRunId，历史保留
+  nodeRunId           String?          @unique @map("node_run_id") @db.Uuid
+  /// 21：被切换取代前所属的节点
+  replacedNodeRunId   String?          @map("replaced_node_run_id") @db.Uuid
   agentId             String           @map("agent_id") @db.Uuid
   agentVersionId      String           @map("agent_version_id") @db.Uuid
   idempotencyKey      String           @unique @map("idempotency_key")
@@ -1194,7 +1216,8 @@ model AgentInvocation {
   finishedAt          DateTime?        @map("finished_at") @db.Timestamptz(3)
   updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  nodeRun         NodeRun                    @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
+  nodeRun         NodeRun?                   @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
+  replacedNodeRun NodeRun?                   @relation("ReplacedInvocations", fields: [replacedNodeRunId], references: [id], onDelete: Restrict)
   agentVersion    AgentVersion               @relation(fields: [agentVersionId], references: [id], onDelete: Restrict)
   attempts        InvocationAttempt[]
   artifacts       Artifact[]
@@ -1205,6 +1228,7 @@ model AgentInvocation {
   webhookEvents   WebhookEvent[]
 
   @@unique([agentVersionId, externalTaskId])
+  @@index([replacedNodeRunId])
   /// 20：回调 Inbox 以 (调用, Agent) 复合外键保证归属一致
   @@unique([id, agentId])
   @@index([status, updatedAt])
@@ -1240,6 +1264,8 @@ model DataConsent {
   quoteId     String   @map("quote_id") @db.Uuid
   recipients  Json
   confirmedAt DateTime @default(now()) @map("confirmed_at") @db.Timestamptz(3)
+  /// 21：下单时允许自动切换到价格不高、数据政策不更宽松的兼容服务
+  allowAutoSwitch Boolean @default(false) @map("allow_auto_switch")
 
   job Job @relation(fields: [jobId], references: [id], onDelete: Restrict)
   run Run @relation(fields: [runId], references: [id], onDelete: Restrict)
@@ -1615,4 +1641,103 @@ model AlertAck {
 
   @@unique([kind, key])
   @@map("alert_acks")
+}
+
+// ───────────── 21 熔断与故障切换 ─────────────
+
+enum BreakerState {
+  CLOSED
+  OPEN
+  HALF_OPEN
+}
+
+/// 熔断状态（每个 Agent 一行，首次评估时创建）
+model AgentBreaker {
+  agentId            String       @id @map("agent_id") @db.Uuid
+  state              BreakerState @default(CLOSED)
+  /// 当前冷却时长：首次 2 分钟，半开探测失败翻倍，上限 30 分钟
+  cooldownMs         Int          @default(120000) @map("cooldown_ms")
+  /// OPEN 的冷却截止时刻
+  openUntil          DateTime?    @map("open_until") @db.Timestamptz(3)
+  /// HALF_OPEN 时占用探测资格的真实调用
+  probeInvocationId  String?      @map("probe_invocation_id") @db.Uuid
+  /// 最近一次恢复（CLOSED）的时刻：连续失败与错误率只统计之后的结果
+  closedAt           DateTime     @default(now()) @map("closed_at") @db.Timestamptz(3)
+  reason             String?
+  updatedAt          DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([state, openUntil])
+  @@map("agent_breakers")
+}
+
+/// 熔断状态变化记录（原因与指标快照）
+model AgentBreakerEvent {
+  id        String       @id @default(uuid()) @db.Uuid
+  agentId   String       @map("agent_id") @db.Uuid
+  fromState BreakerState @map("from_state")
+  toState   BreakerState @map("to_state")
+  reason    String
+  snapshot  Json         @default("{}")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId, createdAt])
+  @@map("agent_breaker_events")
+}
+
+/// 调用终态对熔断的意义（与调用终态同事务写入；每个调用一条）
+model AgentCallOutcome {
+  invocationId String   @id @map("invocation_id") @db.Uuid
+  agentId      String   @map("agent_id") @db.Uuid
+  /// SUCCESS / FAILURE（计入）/ IGNORED（不计入）
+  kind         String
+  code         String?
+  observedAt   DateTime @default(now()) @map("observed_at") @db.Timestamptz(3)
+
+  @@index([agentId, observedAt])
+  @@map("agent_call_outcomes")
+}
+
+enum SwitchRequestStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  EXPIRED
+  CANCELLED
+}
+
+/// 切换确认请求（21 REQ-002/003）：原服务确定未交付、候选超出用户授权范围时生成
+model SwitchRequest {
+  id                String              @id @default(uuid()) @db.Uuid
+  runId             String              @map("run_id") @db.Uuid
+  nodeRunId         String              @map("node_run_id") @db.Uuid
+  status            SwitchRequestStatus @default(PENDING)
+  /// 需要确认的原因（SWITCH_REASONS）
+  reasons           String[]
+  failureCode       String              @map("failure_code")
+  failureMessage    String              @map("failure_message")
+  fromAgentId       String              @map("from_agent_id") @db.Uuid
+  fromAgentVersionId String             @map("from_agent_version_id") @db.Uuid
+  fromQuoteItemId   String              @map("from_quote_item_id") @db.Uuid
+  toAgentId         String              @map("to_agent_id") @db.Uuid
+  toAgentVersionId  String              @map("to_agent_version_id") @db.Uuid
+  toPriceVersionId  String              @map("to_price_version_id") @db.Uuid
+  toServiceCredits  Int                 @map("to_service_credits")
+  capabilityId      String              @map("capability_id")
+  /// 展示用快照：双方名称、服务方、版本、数据政策、字段与附件
+  view              Json
+  expiresAt         DateTime            @map("expires_at") @db.Timestamptz(3)
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  resolvedAt        DateTime?           @map("resolved_at") @db.Timestamptz(3)
+  resolvedById      String?             @map("resolved_by_id") @db.Uuid
+
+  run     Run     @relation(fields: [runId], references: [id], onDelete: Restrict)
+  nodeRun NodeRun @relation(fields: [nodeRunId], references: [id], onDelete: Restrict)
+
+  @@index([runId, createdAt])
+  @@index([status, expiresAt])
+  @@map("switch_requests")
 }

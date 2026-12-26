@@ -155,7 +155,7 @@ export class AcceptanceService {
       releaseCredits:
         run.hold.status === 'HELD' ? held - s.total : run.hold.amount - (run.hold.consumed ?? 0),
       heldCredits: held,
-      redoCredits: acceptance.redoCreditsOf(run.quote.total),
+      redoCredits: acceptance.redoCreditsOf(await acceptance.redoQuoteTotal(this.db, run)),
     };
   }
 
@@ -244,9 +244,9 @@ export class AcceptanceService {
         if (c.status !== 'OPEN') throw new AppException(ErrorCode.INVALID_STATE, '本次交付已处理');
         const run = await tx.run.findUniqueOrThrow({
           where: { id: job.currentRunId! },
-          select: { quote: { select: { total: true } } },
+          select: { id: true, quoteId: true },
         });
-        const expected = acceptance.redoCreditsOf(run.quote.total);
+        const expected = acceptance.redoCreditsOf(await acceptance.redoQuoteTotal(tx, run));
         if (body.heldCredits !== expected)
           throw new AppException(ErrorCode.QUOTE_STALE, `重做需冻结 ${expected} 积分，请重新确认`);
         // 原服务版本已不可执行（暂停、下线、禁用）：不发起注定失败的重做，转人工处理

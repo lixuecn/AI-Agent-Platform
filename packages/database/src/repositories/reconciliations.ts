@@ -36,6 +36,8 @@ export async function requestReconcile(tx: Tx, input: ReconcileRequest): Promise
     select: { nodeRun: { select: { runId: true } } },
   });
   if (!found) throw new AcceptanceError('NOT_FOUND', '调用不存在');
+  // 21：被故障切换取代的历史调用（只可能是确定失败或已取消）不在核对范围
+  if (!found.nodeRun) throw new AcceptanceError('INVALID_STATE', '调用不是结果不明状态');
   const runId = found.nodeRun.runId;
   const run = await lockRun(tx, runId);
   if (!run) throw new AcceptanceError('NOT_FOUND', '调用不存在');
@@ -108,14 +110,14 @@ export async function requestReconcile(tx: Tx, input: ReconcileRequest): Promise
     data: { ...base, status: 'APPLIED', finishedAt: new Date() },
   });
   await appendRunEvent(tx, runId, 'invocation.reconciled', {
-    nodeId: inv.nodeRun.nodeKey,
+    nodeId: inv.nodeRun!.nodeKey,
     status: 'FAILED',
     message,
   });
   await failNode(
     tx,
     run,
-    { id: inv.nodeRun.id, nodeKey: inv.nodeRun.nodeKey },
+    { id: inv.nodeRun!.id, nodeKey: inv.nodeRun!.nodeKey },
     {
       errorCode: RECONCILED_FAILED,
       message,
@@ -195,7 +197,7 @@ export async function finishReconcile(
       select: { runId: true, invocation: { select: { nodeRun: { select: { nodeKey: true } } } } },
     });
     await appendRunEvent(tx, rec.runId, 'invocation.reconciled', {
-      nodeId: rec.invocation.nodeRun.nodeKey,
+      nodeId: rec.invocation.nodeRun!.nodeKey,
       status: outcome.status === 'APPLIED' ? 'SUCCEEDED' : 'REJECTED',
       message:
         outcome.status === 'APPLIED'

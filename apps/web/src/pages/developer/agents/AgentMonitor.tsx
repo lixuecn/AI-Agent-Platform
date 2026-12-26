@@ -2,6 +2,7 @@ import { Alert, Card, Flex, Statistic, Table, Tag, Typography } from 'antd';
 import { Link, useParams } from 'react-router-dom';
 import {
   type AgentMetricsHour,
+  BREAKER_STATE_LABELS,
   type HealthCheckView,
   HEALTH_POLICY,
   MIN_TRUSTED_SAMPLES,
@@ -54,6 +55,36 @@ export function AgentMonitor() {
             <Typography.Text type="secondary">
               下次探测：{time(m.health.nextProbeAt)}
             </Typography.Text>
+          </Flex>
+        </Card>
+        <Card className="soft-card" style={{ minWidth: 260 }} title="熔断">
+          <Flex vertical gap={8}>
+            <span data-testid="monitor-breaker">
+              <Tag
+                color={
+                  m.breaker.state === 'OPEN'
+                    ? 'error'
+                    : m.breaker.state === 'HALF_OPEN'
+                      ? 'warning'
+                      : 'success'
+                }
+              >
+                {BREAKER_STATE_LABELS[m.breaker.state]}
+              </Tag>
+            </span>
+            {m.breaker.state !== 'CLOSED' && m.breaker.reason && (
+              <Typography.Text type="danger">{m.breaker.reason}</Typography.Text>
+            )}
+            {m.breaker.state === 'OPEN' && (
+              <Typography.Text type="secondary">
+                冷却到：{time(m.breaker.openUntil)}（之后探测健康接口）
+              </Typography.Text>
+            )}
+            {m.breaker.events[0] && (
+              <Typography.Text type="secondary">
+                最近变化：{time(m.breaker.events[0].createdAt)} · {m.breaker.events[0].reason}
+              </Typography.Text>
+            )}
           </Flex>
         </Card>
         <Card className="soft-card" style={{ minWidth: 260 }} title="当前并发">

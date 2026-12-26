@@ -66,8 +66,8 @@ async function callStats(redis: Redis, agentId: string, versionId: string): Prom
   return { total: items.length, errors: items.filter((x) => x === 'e').length };
 }
 
-/** 探测一次健康接口：200 且 `{status:"ok"}` 为成功（PRD §8.2），经受控出站、不带凭据。 */
-async function probeOnce(
+/** 探测一次健康接口：200 且 `{status:"ok"}` 为成功（PRD §8.2），经受控出站、不带凭据。21 熔断冷却后的探测复用。 */
+export async function probeHealthUrl(
   client: SafeHttpClient,
   healthUrl: string,
 ): Promise<{ ok: boolean; latencyMs: number; reason: string | null }> {
@@ -174,7 +174,7 @@ export async function probeAgent(deps: HealthDeps, agentId: string): Promise<Pro
   });
   const version = agent?.currentVersion;
   if (!agent || !['PUBLISHED', 'PAUSED'].includes(agent.status) || !version?.endpoint) return null;
-  const r = await probeOnce(deps.client, version.endpoint.healthUrl);
+  const r = await probeHealthUrl(deps.client, version.endpoint.healthUrl);
   const status = await deps.db.$transaction(async (tx) => {
     const created = await tx.agentHealthCheck.create({
       data: {

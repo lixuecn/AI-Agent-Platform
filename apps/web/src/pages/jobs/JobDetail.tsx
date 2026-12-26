@@ -12,6 +12,7 @@ import {
 } from '../../features/jobs/api';
 import { jobStatusTag, RUN_STATUS_COLORS, RUN_STATUS_LABELS } from '../../features/jobs/labels';
 import { LiveRunPanel } from '../../features/runs/LiveRunPanel';
+import { SwitchRequests } from '../../features/runs/SwitchRequests';
 import { useLiveRun } from '../../features/runs/useLiveRun';
 import { QuoteConfirm } from '../../features/jobs/QuoteConfirm';
 import { AcceptancePanel } from '../../features/reviews/AcceptancePanel';
@@ -162,6 +163,13 @@ export function JobDetail() {
             ]}
           />
         </Card>
+      )}
+      {run.data && (
+        <SwitchRequests
+          jobId={j.id}
+          runId={run.data.id}
+          requests={run.data.switchRequests ?? []}
+        />
       )}
       <Card className="glass" title="当前执行">
         {run.isLoading ? (

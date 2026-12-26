@@ -49,6 +49,8 @@ const INVOCATION_INCLUDE = {
   attempts: { orderBy: { attemptNo: 'asc' } },
   reconciliations: { orderBy: { createdAt: 'desc' }, take: 1 },
   nodeRun: { select: { runId: true, run: { select: { jobId: true } } } },
+  // 21：被故障切换取代的历史调用不再挂在节点上，通过原节点关联
+  replacedNodeRun: { select: { runId: true, run: { select: { jobId: true } } } },
 } as const satisfies Prisma.AgentInvocationInclude;
 type InvocationRow = Prisma.AgentInvocationGetPayload<{ include: typeof INVOCATION_INCLUDE }>;
 
@@ -86,10 +88,12 @@ export function toReconciliationView(
 /** 调用摘要（白名单）：不含输入、输出、外部原始响应；尝试只给状态码、错误类别/码、耗时 */
 function toInvocationView(i: InvocationRow): AdminInvocationView {
   const rec = i.reconciliations[0];
+  // 数据库约束保证调用要么挂在当前节点、要么记有被取代前的节点
+  const node = (i.nodeRun ?? i.replacedNodeRun)!;
   return {
     id: i.id,
-    runId: i.nodeRun.runId,
-    jobId: i.nodeRun.run.jobId,
+    runId: node.runId,
+    jobId: node.run.jobId,
     status: i.status,
     agentId: i.agentId,
     agentName: i.agentVersion.agent.name,
@@ -129,7 +133,12 @@ export class AdminRunsService {
     const and: Prisma.RunWhereInput[] = [];
     if (q.id)
       and.push({
-        OR: [{ id: q.id }, { jobId: q.id }, { nodeRuns: { some: { invocation: { id: q.id } } } }],
+        OR: [
+          { id: q.id },
+          { jobId: q.id },
+          { nodeRuns: { some: { invocation: { id: q.id } } } },
+          { nodeRuns: { some: { replacedInvocations: { some: { id: q.id } } } } },
+        ],
       });
     if (q.userId) and.push({ job: { ownerId: q.userId } });
     if (q.agentId) and.push({ assignments: { some: { agentId: q.agentId } } });
@@ -171,6 +180,7 @@ export class AdminRunsService {
               },
             },
             invocation: { include: INVOCATION_INCLUDE },
+            replacedInvocations: { include: INVOCATION_INCLUDE, orderBy: { createdAt: 'asc' } },
           },
         },
         events: { orderBy: { seq: 'desc' }, take: DETAIL_EVENTS },
@@ -185,6 +195,7 @@ export class AdminRunsService {
       quotedCredits: n.assignment.quoteItem.serviceCredits,
       errorCode: n.errorCode,
       invocation: n.invocation ? toInvocationView(n.invocation) : null,
+      replacedInvocations: n.replacedInvocations.map(toInvocationView),
     }));
     return {
       ...toSummary(r),

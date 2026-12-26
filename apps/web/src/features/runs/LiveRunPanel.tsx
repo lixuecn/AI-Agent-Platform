@@ -77,6 +77,17 @@ function NodeCard({
         {n.errorMessage && (
           <Alert type="error" showIcon message={n.errorMessage} description={n.errorCode} />
         )}
+        {(n.replacedInvocations ?? []).length > 0 && (
+          // 21：故障切换前失败的原调用（保留可查）
+          <div data-testid="node-replaced">
+            {n.replacedInvocations.map((r) => (
+              <Typography.Text key={r.id} type="secondary" style={{ display: 'block' }}>
+                已切换：原服务 {r.agentName} v{r.version} 未交付（{r.errorCode ?? r.status}
+                {r.errorMessage ? `：${r.errorMessage}` : ''}），不收费
+              </Typography.Text>
+            ))}
+          </div>
+        )}
         {stream && n.outputText === null && LIVE_NODE.has(n.status) && (
           <div data-testid="node-stream">
             <Typography.Text type="secondary">实时内容（服务方推送，仅供预览）：</Typography.Text>

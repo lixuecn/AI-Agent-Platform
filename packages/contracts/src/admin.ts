@@ -133,6 +133,8 @@ export interface AdminNodeView {
   quotedCredits: number | null;
   errorCode: string | null;
   invocation: AdminInvocationView | null;
+  /** 21：被故障切换取代的历史调用（按时间先后） */
+  replacedInvocations: AdminInvocationView[];
 }
 export interface AdminRunDetail extends AdminRunSummary {
   jobStatus: string;

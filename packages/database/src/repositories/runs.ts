@@ -1,7 +1,10 @@
 import {
+  type CallOutcomeKind,
+  outcomeKindOf,
   type OutboxTopic,
   type RunEventPayload,
   runEventPayloadSchema,
+  type NodeRunStatus,
   type RunEventType,
   sourcesOf,
   type StateMachineName,
@@ -49,7 +52,66 @@ export async function transition(
     where: { id, status: { in: from }, AND: [where] },
     data: { status: to, ...data },
   });
+  // 21：调用的首次终态（成功 / 失败 / 结果不明）在同一事务内记入熔断结果（单一入口，任何路径都不会漏记，CR21 S-05）
+  if (count === 1 && machine === 'invocation' && OUTCOME_STATUSES.includes(to as never)) {
+    const inv = await (tx as Tx).agentInvocation.findUnique({
+      where: { id },
+      select: { agentId: true },
+    });
+    if (inv)
+      await recordCallOutcome(tx, {
+        invocationId: id,
+        agentId: inv.agentId,
+        status: to as (typeof OUTCOME_STATUSES)[number],
+        code: typeof data.errorCode === 'string' ? data.errorCode : null,
+      });
+  }
   return count === 1;
+}
+
+const OUTCOME_STATUSES = ['SUCCEEDED', 'FAILED', 'UNKNOWN'] as const;
+
+/**
+ * 21 记录调用终态对熔断的意义（D-08）：每个调用只记一次（首次终态为准，例如结果不明后又被核对为成功，
+ * 仍按“结果不明”计入）。计入的结果、或占用探测资格的调用结束时同事务投递一次 agent-breaker 评估。
+ * 由 transition 在调用转为终态时自动调用；批量更新调用状态的路径需自行调用。
+ */
+export async function recordCallOutcome(
+  tx: Db,
+  o: {
+    invocationId: string;
+    agentId: string;
+    status: 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
+    code?: string | null;
+  },
+): Promise<CallOutcomeKind> {
+  const kind = outcomeKindOf(o.status, o.code);
+  const { count } = await tx.agentCallOutcome.createMany({
+    data: [
+      {
+        invocationId: o.invocationId,
+        agentId: o.agentId,
+        kind,
+        code: o.code ?? null,
+        observedAt: new Date(),
+      },
+    ],
+    skipDuplicates: true,
+  });
+  if (count === 0) return kind;
+  const isProbe =
+    kind === 'IGNORED' &&
+    (await tx.agentBreaker.count({
+      where: { agentId: o.agentId, probeInvocationId: o.invocationId },
+    })) > 0;
+  if (kind !== 'IGNORED' || isProbe)
+    await enqueueOutbox(
+      tx,
+      'agent-breaker',
+      { kind: 'breaker', agentId: o.agentId },
+      `breaker:${o.invocationId}`,
+    );
+  return kind;
 }
 
 export interface LockedRun {
@@ -157,12 +219,41 @@ interface Failure {
   message: string;
 }
 
+/**
+ * 21：节点停止（取消、失败、跳过）时作废其待确认的切换请求，各记一条 `node.switch_resolved`。
+ * 以 status = PENDING 为条件更新，与确认/拒绝/过期并发时只有一方生效。
+ */
+export async function cancelPendingSwitches(
+  tx: Db,
+  runId: string,
+  nodes: { id: string; nodeKey: string }[],
+): Promise<void> {
+  if (nodes.length === 0) return;
+  const pending = await tx.switchRequest.findMany({
+    where: { nodeRunId: { in: nodes.map((n) => n.id) }, status: 'PENDING' },
+    select: { id: true, nodeRunId: true },
+  });
+  for (const p of pending) {
+    const { count } = await tx.switchRequest.updateMany({
+      where: { id: p.id, status: 'PENDING' },
+      data: { status: 'CANCELLED', resolvedAt: now() },
+    });
+    if (count === 1)
+      await appendRunEvent(tx, runId, 'node.switch_resolved', {
+        nodeId: nodes.find((n) => n.id === p.nodeRunId)?.nodeKey,
+        switchRequestId: p.id,
+        status: 'CANCELLED',
+      });
+  }
+}
+
 /** 未终态的节点一并转为 `to`（取消、失败时）。 */
 async function closeOpenNodes(tx: Tx, runId: string, to: 'FAILED' | 'CANCELLED', f?: Failure) {
   const open = await tx.nodeRun.findMany({
-    where: { runId, status: { in: ['PENDING', 'READY', 'RUNNING', 'WAITING_EXTERNAL'] } },
+    where: { runId, status: { in: OPEN_NODE } },
     select: { id: true, nodeKey: true },
   });
+  await cancelPendingSwitches(tx, runId, open);
   for (const n of open) {
     const ok = await transition(tx, 'nodeRun', n.id, to, {
       finishedAt: now(),
@@ -223,8 +314,20 @@ export async function failRun(tx: Tx, run: LockedRun, f: Failure): Promise<boole
   });
   if (!ok) return false;
   await closeOpenNodes(tx, run.id, 'FAILED', f);
-  await tx.agentInvocation.updateMany({
+  // 21：批量转 FAILED 的调用同样记入熔断结果（多为平台原因、不计入；占着探测资格的据此释放，CR21 S-05）
+  const failing = await tx.agentInvocation.findMany({
     where: { nodeRun: { runId: run.id }, status: { in: ['PREPARED', 'RETRY_WAIT'] } },
+    select: { id: true, agentId: true },
+  });
+  for (const i of failing)
+    await recordCallOutcome(tx, {
+      invocationId: i.id,
+      agentId: i.agentId,
+      status: 'FAILED',
+      code: f.errorCode,
+    });
+  await tx.agentInvocation.updateMany({
+    where: { id: { in: failing.map((i) => i.id) }, status: { in: ['PREPARED', 'RETRY_WAIT'] } },
     data: { status: 'FAILED', finishedAt: now(), errorCode: f.errorCode, errorMessage: f.message },
   });
   await appendRunEvent(tx, run.id, 'run.failed', { errorCode: f.errorCode, message: f.message });
@@ -281,7 +384,7 @@ export async function cancelRun(
       );
       if (moved)
         await appendRunEvent(tx, run.id, 'invocation.uncertain', {
-          nodeId: inv.nodeRun.nodeKey,
+          nodeId: inv.nodeRun!.nodeKey,
           errorCode: 'CANCEL_OUTCOME_UNKNOWN',
           message,
         });
@@ -446,9 +549,12 @@ async function settleWorkflowBranches(tx: Tx, runId: string): Promise<void> {
     (n.definition ?? {}) as { deps?: string[]; required?: boolean };
   const required = new Map(nodes.map((n) => [n.nodeKey, defOf(n).required !== false]));
   for (const n of nodes) {
-    if (!['READY', 'RUNNING'].includes(n.status)) continue;
+    // 21：等待确认切换的节点（原调用已失败、新服务未调用）直接停止，待确认请求随之作废
+    if (!['READY', 'RUNNING', 'WAITING_CONFIRMATION'].includes(n.status)) continue;
     const inv = n.invocation;
     if (inv && IN_FLIGHT_INVOCATION.includes(inv.status)) continue;
+    // 21：调用已确定失败、等待故障切换任务的节点：切换任务看到结果不明会按原失败收尾
+    if (inv?.status === 'FAILED' && n.status !== 'WAITING_CONFIRMATION') continue;
     if (inv?.status === 'RETRY_WAIT' && inv.mayHaveExecuted) {
       const moved = await transition(
         tx,
@@ -494,8 +600,14 @@ async function settleWorkflowBranches(tx: Tx, runId: string): Promise<void> {
 
 // ───────────── 15：节点终态交给编排器 ─────────────
 
-/** 节点仍在处理中的状态（可转为终态） */
-const OPEN_NODE = ['PENDING', 'READY', 'RUNNING', 'WAITING_EXTERNAL'];
+/** 节点仍在处理中的状态（可转为终态）；21：等待确认切换服务的节点也未结束 */
+const OPEN_NODE: NodeRunStatus[] = [
+  'PENDING',
+  'READY',
+  'RUNNING',
+  'WAITING_EXTERNAL',
+  'WAITING_CONFIRMATION',
+];
 
 /** 投递一次工作流推进（workflow-control）。`reason` 区分去重：同一节点同一终态只投递一次。 */
 export async function enqueueAdvance(tx: Db, runId: string, reason: string): Promise<boolean> {
@@ -601,6 +713,7 @@ export async function cancelNode(
 ): Promise<boolean> {
   const ok = await transition(tx, 'nodeRun', node.id, to, { finishedAt: now() });
   if (!ok) return false;
+  await cancelPendingSwitches(tx, runId, [node]);
   await tx.agentInvocation.updateMany({
     where: {
       nodeRunId: node.id,

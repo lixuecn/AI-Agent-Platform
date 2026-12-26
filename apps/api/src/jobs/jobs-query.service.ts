@@ -15,7 +15,7 @@ import {
   type RunStatus,
   type RunView,
 } from '@agent-studio/contracts';
-import { type Prisma, workflows } from '@agent-studio/database';
+import { failover, type Prisma, workflows } from '@agent-studio/database';
 import { compileWorkflow } from '@agent-studio/workflow-engine';
 import { AppException } from '../common/errors/app-exception.js';
 import { PrismaService } from '../infra/prisma.service.js';
@@ -207,9 +207,9 @@ export class JobsQueryService {
 
   async run(userId: string, runId: string): Promise<RunView> {
     // 快照在同一可重复读事务内读取（14 CR I-01）：状态、节点、事件与 lastSeq 来自同一时间点
-    const run = await this.db.$transaction(
-      (tx) =>
-        tx.run.findUnique({
+    const loaded = await this.db.$transaction(
+      async (tx) => {
+        const r = await tx.run.findUnique({
           where: { id: runId },
           include: {
             job: { select: { ownerId: true } },
@@ -230,13 +230,27 @@ export class JobsQueryService {
                   include: { subtask: true, agentVersion: { include: { agent: true } } },
                 },
                 invocation: { include: { attempts: { orderBy: { attemptNo: 'asc' } } } },
+                // 21：切换前失败的原调用（保留可查）
+                replacedInvocations: {
+                  orderBy: { createdAt: 'asc' },
+                  include: { agentVersion: { include: { agent: true } } },
+                },
               },
             },
+            switchRequests: {
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              include: { nodeRun: { select: { nodeKey: true } } },
+            },
           },
-        }),
+        });
+        if (!r || r.job.ownerId !== userId) return null;
+        // 21：待确认请求的需补冻结额按当前价格与冻结实时计算（同一快照，CR21 S-03）
+        return { run: r, switchViews: await failover.switchRequestViews(tx, r, r.switchRequests) };
+      },
       { isolationLevel: 'RepeatableRead' },
     );
-    if (!run || run.job.ownerId !== userId) throw notFound();
+    if (!loaded) throw notFound();
+    const { run, switchViews } = loaded;
     const settled = run.hold.status === 'SETTLED' ? (run.hold.consumed ?? 0) : 0;
     return {
       id: run.id,
@@ -309,8 +323,21 @@ export class JobsQueryService {
                 })),
               }
             : null,
+          switchCount: n.switchCount,
+          replacedInvocations: n.replacedInvocations.map((r) => ({
+            id: r.id,
+            agentId: r.agentId,
+            agentName: nameOf(r.agentVersion.snapshot, r.agentVersion.agent.name),
+            version: r.agentVersion.version,
+            status: r.status as AgentInvocationStatus,
+            errorCode: r.errorCode,
+            errorMessage: r.errorMessage,
+            createdAt: r.createdAt.toISOString(),
+            finishedAt: iso(r.finishedAt),
+          })),
         };
       }),
+      switchRequests: switchViews,
       events: run.events
         .map((e) => ({
           seq: e.seq,

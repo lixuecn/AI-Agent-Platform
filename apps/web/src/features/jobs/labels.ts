@@ -41,6 +41,7 @@ export const NODE_STATUS_LABELS: Record<NodeRunStatus, string> = {
   FAILED: '失败',
   SKIPPED: '已跳过',
   CANCELLED: '已取消',
+  WAITING_CONFIRMATION: '等待确认更换服务',
 };
 
 export const INVOCATION_STATUS_LABELS: Record<AgentInvocationStatus, string> = {
@@ -87,6 +88,9 @@ export const EVENT_LABELS: Record<RunEventType, string> = {
   'invocation.cancel_sent': '取消请求',
   'message.delta': '服务方推送的实时内容',
   'message.delta_truncated': '实时内容超过上限',
+  'node.switched': '服务失败，已自动更换服务',
+  'node.switch_requested': '服务失败，等待确认更换服务',
+  'node.switch_resolved': '更换服务请求已处理',
 };
 
 export const HOLD_STATUS_LABELS: Record<string, string> = {

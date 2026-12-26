@@ -15,12 +15,14 @@ import { registry, runs } from '@agent-studio/database';
 import {
   acquireLease,
   assertFence,
+  claimBreaker,
   LeaseError,
   renewLease,
   takeoverLease,
 } from '@agent-studio/service-governance';
 import type { ExecDeps } from './deps.js';
 import { alertCredential, targetOf } from './deps.js';
+import { deferOrFailNode } from './failover.js';
 import type { NodeDefinition } from './orchestrator.js';
 import {
   completeFailure,
@@ -121,11 +123,13 @@ export async function failBeforeSend(
       await runs.cancelRun(tx, run);
       return 'cancelled' as const;
     }
-    await runs.failNode(
+    // 21：确定未发出 → 可以切换时投递故障切换，否则按原失败处理
+    await deferOrFailNode(
       tx,
       run,
       { id: node.id, nodeKey: node.nodeKey },
       { errorCode: code, message },
+      inv.id,
     );
     return 'failed' as const;
   });
@@ -187,9 +191,11 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
       // 锁内复核（R3-I02）：节点已被编排器停止、或模板任务已失败中/过期时不创建调用记录
       const cur = await tx.nodeRun.findUnique({
         where: { id: nodeRunId },
-        select: { status: true },
+        select: { status: true, assignmentId: true },
       });
       if (!cur || !['READY', 'RUNNING'].includes(cur.status)) return false;
+      // 21：读取后节点已切换到其他服务（改绑分配）→ 本次投递过期，不为旧服务创建调用（CR21 S-01）
+      if (cur.assignmentId !== node.assignmentId) return false;
       if (def && runs.isWorkflowFailing(r)) {
         await runs.enqueueAdvance(tx, r.id, `stop:${nodeRunId}:${Math.floor(Date.now() / 60_000)}`);
         return false;
@@ -214,6 +220,8 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
     inv = await db.agentInvocation.findUniqueOrThrow({ where: { nodeRunId } });
   }
   if (inv.status !== 'PREPARED' && inv.status !== 'RETRY_WAIT') return 'skipped';
+  // 21：调用记录与读到的分配不一致（期间发生了切换）→ 过期投递，不认领熔断探测、不发出（CR21 S-01）
+  if (inv.agentVersionId !== version.id) return 'skipped';
   // 提前或重复的投递不能跳过退避（Retry-After）：严格按 nextRetryAt 判断，
   // 提前到达的按剩余时间重新排队（同一排期去重，重复投递不会叠加；CR 第 2 轮 I-01）
   if (inv.status === 'RETRY_WAIT' && inv.nextRetryAt) {
@@ -223,7 +231,7 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
         db,
         'agent-dispatch',
         { kind: 'dispatch', nodeRunId },
-        `dispatch:${nodeRunId}:a${inv.attemptCount + 1}:at${inv.nextRetryAt.getTime()}`,
+        `dispatch:${nodeRunId}:i${inv.id}:a${inv.attemptCount + 1}:at${inv.nextRetryAt.getTime()}`,
         remaining,
       );
       return 'skipped';
@@ -254,12 +262,19 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
       `服务当前不可执行（${exec.reason}）`,
     );
 
+  // 21 熔断：OPEN 不发出新调用；HALF_OPEN 只放行占到探测资格的调用（同一调用的重试仍放行）。
+  // 确定未发出 → 节点按“确定未执行”处理，可触发故障切换
+  if ((await claimBreaker(db, version.agentId, inv.id)) === 'open')
+    return failBeforeSend(deps, node, inv, 'AGENT_CIRCUIT_OPEN', '服务熔断中，暂停分配新调用');
+
   // 发送前准备（附件签名）放在认领 SENT 之前：准备失败确定未发出请求（CR）
   const recipients = (run.consent?.recipients ?? []) as unknown as DataRecipient[];
   // 模板任务按节点确认（同一服务承担多个节点时各自的字段与附件不同）
+  // 21：切换服务后同一节点有多个接收方，模板任务按节点 + 服务查找
+  const sameAgent = (r: DataRecipient) => r.agentId.toLowerCase() === version.agentId.toLowerCase();
   const recipient = def
-    ? recipients.find((r) => r.nodeId === node.nodeKey)
-    : recipients.find((r) => r.agentId.toLowerCase() === version.agentId.toLowerCase());
+    ? recipients.find((r) => r.nodeId === node.nodeKey && sameAgent(r))
+    : recipients.find(sameAgent);
   // 签发时刻沿用上一次实际发送用的签发时刻（随 SENT 持久化，重新签发后随之更新，CR 第 3 轮 N-06）；
   // 首次发送取当前时刻，满载等待不消耗有效期（CR 第 2 轮 I-04）。旧记录回退到首个 Attempt 的开始时间
   const firstAttempt =
@@ -351,6 +366,7 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
   const attemptNo = inv.attemptCount + 1;
   const requestId = randomUUID();
   const invId = inv.id;
+  const invVersionId = inv.agentVersionId;
   const trace = {
     requestId,
     jobId: run.jobId,
@@ -381,9 +397,15 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
     // 节点已被编排器停止派发（取消、跳过）：不再发出调用（15）
     const current = await tx.nodeRun.findUnique({
       where: { id: nodeRunId },
-      select: { status: true },
+      select: { status: true, assignmentId: true },
     });
-    if (!current || !['READY', 'RUNNING'].includes(current.status)) {
+    // 21：节点已切换到其他服务，或读到的调用不属于当前分配的服务版本 → 过期投递，不发出（CR21 S-01）
+    if (
+      !current ||
+      !['READY', 'RUNNING'].includes(current.status) ||
+      current.assignmentId !== node.assignmentId ||
+      invVersionId !== version.id
+    ) {
       await releaseOrHold(tx, invId, token, mayHaveExecuted);
       return 'skipped' as const;
     }
@@ -647,7 +669,8 @@ async function handleFailure(
       tx,
       'agent-dispatch',
       { kind: 'dispatch', nodeRunId: inv.nodeRunId },
-      `dispatch:${inv.nodeRunId}:a${attemptNo + 1}`,
+      // 21：键含调用 ID：切换服务后新调用的重试序号与原调用相同，不能被去重吞掉（CR21 M-02）
+      `dispatch:${inv.nodeRunId}:i${inv.id}:a${attemptNo + 1}`,
       delay,
     );
     return 'retry';

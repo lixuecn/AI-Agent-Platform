@@ -5,7 +5,7 @@ import {
   reasonsOf,
   type ScoreInput,
   scoreOf,
-} from '../src/scheduler/matching/score.js';
+} from '@agent-studio/service-governance';
 
 const base: ScoreInput = {
   matched: 1,
@@ -110,7 +110,7 @@ describe('12 REQ-003.03 评分', () => {
 
 describe('12 CR 输入校验去重与时间预算', () => {
   it('相同 Schema 内容只校验一次；预算用完后返回 null 并标记 exhausted', async () => {
-    const { createInputChecker } = await import('../src/scheduler/matching/input-check.js');
+    const { createInputChecker } = await import('@agent-studio/service-governance');
     let clock = 0;
     const calls: unknown[] = [];
     const validate = (schema: unknown) => {
@@ -133,7 +133,7 @@ describe('12 CR 输入校验去重与时间预算', () => {
   });
 
   it('CR2 最后一次校验越过预算即标记耗尽：之后命中缓存也能看到 exhausted', async () => {
-    const { createInputChecker } = await import('../src/scheduler/matching/input-check.js');
+    const { createInputChecker } = await import('@agent-studio/service-governance');
     let clock = 0;
     const c = createInputChecker(
       {},

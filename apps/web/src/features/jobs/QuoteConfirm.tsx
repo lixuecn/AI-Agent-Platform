@@ -29,6 +29,9 @@ export function QuoteConfirm({
   onRequote: () => void;
 }) {
   const [consent, setConsent] = useState(false);
+  // 21：允许自动切换（默认不勾选）；指定服务的任务不提供，故障时只发确认请求
+  const [autoSwitch, setAutoSwitch] = useState(false);
+  const canAutoSwitch = quote.mode !== 'agent';
   const key = useMemo(() => newIdempotencyKey(), [quote.quoteId]);
   const create = useCreateJob();
   const now = useNow();
@@ -50,6 +53,7 @@ export function QuoteConfirm({
           quoteId: quote.quoteId,
           budgetCredits: quote.budgetCredits,
           confirmedDataRecipients: quote.dataRecipients.map((r) => r.agentId),
+          ...(canAutoSwitch && autoSwitch ? { allowAutoSwitch: true } : {}),
         },
       },
       { onSuccess: (r) => onAccepted(r.jobId) },
@@ -137,6 +141,22 @@ export function QuoteConfirm({
         <Checkbox checked={consent} onChange={(e) => setConsent(e.target.checked)}>
           我已确认把以上数据发送给这些服务方，并冻结 {quote.budgetCredits} 积分
         </Checkbox>
+        {canAutoSwitch && (
+          <Flex vertical gap={2}>
+            <Checkbox
+              checked={autoSwitch}
+              onChange={(e) => setAutoSwitch(e.target.checked)}
+              data-testid="allow-auto-switch"
+              disabled={locked}
+            >
+              服务确定失败时，允许自动切换到兼容的服务
+            </Checkbox>
+            <Typography.Text type="secondary" style={{ marginLeft: 24 }}>
+              只切换到价格不高于原报价、数据政策不更宽松的服务，并把上面相同的数据发给新服务；
+              超出这个范围时会先请你确认。不勾选则每次切换都需要你确认。结果不明时不会切换。
+            </Typography.Text>
+          </Flex>
+        )}
         {stale ? (
           <Alert
             type="error"

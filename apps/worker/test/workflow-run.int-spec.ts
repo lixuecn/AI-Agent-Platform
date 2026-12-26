@@ -8,7 +8,6 @@ import { verifyAttachmentSignature, artifactUrlKey } from '@agent-studio/agent-r
 import {
   COPY_IMAGE_TEMPLATE,
   JOB_LIMITS,
-  type WorkflowControlJobData,
   type WorkflowDefinition,
 } from '@agent-studio/contracts';
 import {
@@ -110,7 +109,7 @@ async function drive(max = 50) {
     });
     for (const e of batch.filter((b) => b.topic === 'workflow-control')) {
       advances += 1;
-      await advanceWorkflow(deps, (e.payload as WorkflowControlJobData).runId);
+      await advanceWorkflow(deps, (e.payload as { runId: string }).runId);
     }
     await Promise.all(
       batch

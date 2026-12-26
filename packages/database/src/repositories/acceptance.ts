@@ -59,6 +59,8 @@ export interface RunItem {
   invocationId: string | null;
   /** 已交付：节点成功（产物已入库，14） */
   delivered: boolean;
+  /** 21：报价项修订号（> 0 表示故障切换后的服务，按实际交付的服务价格结算） */
+  revision: number;
 }
 
 /** Run 的全部服务项与是否已交付（单节点与工作流统一按 NodeRun → 分配 → 报价项计算）。 */
@@ -77,7 +79,7 @@ export async function runItems(db: Db, runId: string): Promise<RunItem[]> {
           quoteItemId: true,
           agentId: true,
           agentVersionId: true,
-          quoteItem: { select: { serviceCredits: true } },
+          quoteItem: { select: { serviceCredits: true, revision: true } },
         },
       },
     },
@@ -92,6 +94,7 @@ export async function runItems(db: Db, runId: string): Promise<RunItem[]> {
     serviceCredits: n.assignment.quoteItem.serviceCredits,
     invocationId: n.invocation?.id ?? null,
     delivered: n.status === 'SUCCEEDED',
+    revision: n.assignment.quoteItem.revision,
   }));
 }
 
@@ -106,7 +109,8 @@ export interface Settlement {
 
 /**
  * 验收结算金额（REQ-001 / REQ-002，PRD FR-14）：未交付的服务不收费；
- * 全部交付按报价快照的平台费；部分交付按报价时的费率规则对已交付小计重新计算平台费。
+ * 全部交付且未切换服务时按报价快照的平台费；部分交付或有节点切换过服务（21：按实际交付的服务价格）时，
+ * 按报价时的费率规则对已交付小计重新计算平台费。
  */
 export async function settlementOf(
   db: Db,
@@ -121,7 +125,8 @@ export async function settlementOf(
   const serviceCredits = delivered.reduce((s, i) => s + i.serviceCredits, 0);
   let platformFee: number;
   if (serviceCredits === 0) platformFee = 0;
-  else if (delivered.length === items.length) platformFee = quote.platformFee;
+  else if (delivered.length === items.length && items.every((i) => i.revision === 0))
+    platformFee = quote.platformFee;
   else {
     const rule = await db.platformFeeRule.findUnique({ where: { version: quote.feeRuleVersion } });
     if (!rule) throw new CreditsError('PRICE_NOT_CONFIGURED', '报价使用的平台费规则不存在');
@@ -332,8 +337,9 @@ export async function redoBlockedReason(
   runId: string,
   viewerId: string,
 ): Promise<string | null> {
+  // 21：只复核当前生效的分配（故障切换中被替换的原服务不再参与重做，CR21 S-04）
   const assignments = await db.taskAssignment.findMany({
-    where: { runId },
+    where: { runId, status: { not: 'REPLACED' } },
     select: { agentId: true, agentVersion: { select: { id: true, version: true } } },
   });
   for (const a of assignments) {
@@ -353,6 +359,23 @@ export async function redoBlockedReason(
  */
 export function redoCreditsOf(quoteTotal: number): number {
   return Math.max(quoteTotal, 1);
+}
+
+/**
+ * 重做沿用的报价合计（21 CR21 S-04）：没有节点切换过服务时为原报价合计；切换过的按各节点当前生效的报价项
+ * （实际交付服务的价格）加报价时费率重算的平台费，避免更贵的替代服务重做时冻结不足。
+ */
+export async function redoQuoteTotal(db: Db, run: { id: string; quoteId: string }): Promise<number> {
+  const items = await runItems(db, run.id);
+  const quote = await db.quote.findUniqueOrThrow({
+    where: { id: run.quoteId },
+    select: { total: true, feeRuleVersion: true },
+  });
+  if (items.every((i) => i.revision === 0)) return quote.total;
+  const service = items.reduce((s, i) => s + i.serviceCredits, 0);
+  const rule = await db.platformFeeRule.findUnique({ where: { version: quote.feeRuleVersion } });
+  if (!rule) throw new CreditsError('PRICE_NOT_CONFIGURED', '报价使用的平台费规则不存在');
+  return service + platformFeeOf(service, rule);
 }
 
 export interface RedoResult {
@@ -376,7 +399,11 @@ export async function createRedoRun(
     include: {
       quote: { select: { id: true, total: true } },
       consent: true,
-      assignments: { include: { subtask: true, nodeRuns: true } },
+      // 21：按节点当前生效的分配重建（被替换的原分配不复制，否则同一子任务重复建分配，CR21 S-04）
+      assignments: {
+        where: { status: { not: 'REPLACED' } },
+        include: { subtask: true, nodeRuns: true },
+      },
     },
   });
   // 原冻结释放（未验收的交付不收费），再冻结新 Run：余额只需覆盖一份报价
@@ -389,7 +416,7 @@ export async function createRedoRun(
   });
 
   const runId = randomUUID();
-  const amount = redoCreditsOf(oldRun.quote.total);
+  const amount = redoCreditsOf(await redoQuoteTotal(tx, oldRun));
   const last = await tx.run.aggregate({ where: { jobId: job.id }, _max: { runNo: true } });
   const { hold: held } = await holdCredits(
     tx,

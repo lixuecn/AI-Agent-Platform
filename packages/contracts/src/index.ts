@@ -24,3 +24,4 @@ export * from './dashboard';
 export * from './admin';
 export * from './admin-reason';
 export * from './webhooks';
+export * from './failover';

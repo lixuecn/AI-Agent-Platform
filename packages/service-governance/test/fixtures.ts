@@ -15,7 +15,7 @@ let n = 0;
 /** 已获批开发者 + 已发布 Agent（版本 1，附带有效凭据，可通过 07 可执行判定）。 */
 export async function publishedAgent(
   db: PrismaClient,
-  opts: { healthUrl?: string; maxConcurrency?: number } = {},
+  opts: { healthUrl?: string; maxConcurrency?: number; capabilityId?: string } = {},
 ) {
   n += 1;
   await registry.seedCapabilities(db);
@@ -74,6 +74,20 @@ export async function publishedAgent(
       limits: { maxConcurrency: opts.maxConcurrency ?? 5, timeoutSeconds: 60 },
       dataPolicy: 'task-input-only',
       credentialRef: credential.id,
+      // 21：匹配测试需要声明能力（只能与版本同事务写入）
+      ...(opts.capabilityId
+        ? {
+            capabilities: {
+              create: [
+                {
+                  capabilityId: opts.capabilityId,
+                  inputSchema: { type: 'object' },
+                  outputSchema: { type: 'object' },
+                },
+              ],
+            },
+          }
+        : {}),
       endpoint: {
         create: {
           agentId: agent.id,

@@ -377,8 +377,11 @@ describe('13 CR 条件认领与退避', () => {
     expect(await dispatchNode(deps, ids.nodeRunId)).toBe('skipped');
     expect(await dispatchNode(deps, ids.nodeRunId)).toBe('skipped');
     expect(postsOf()).toHaveLength(1);
+    const invId = (
+      await db.agentInvocation.findUniqueOrThrow({ where: { nodeRunId: ids.nodeRunId } })
+    ).id;
     const requeued = await db.outboxEvent.findMany({
-      where: { dedupKey: { startsWith: `dispatch:${ids.nodeRunId}:a2:at` } },
+      where: { dedupKey: { startsWith: `dispatch:${ids.nodeRunId}:i${invId}:a2:at` } },
     });
     expect(requeued).toHaveLength(1);
     expect(requeued[0]!.delayMs).toBeGreaterThan(0);

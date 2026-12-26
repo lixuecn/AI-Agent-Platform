@@ -139,6 +139,49 @@ export async function hold(
   });
 }
 
+/**
+ * 21 追加冻结（切换到更贵的服务、用户确认后）：在仍为 HELD 的冻结上增加 `extra`，从可用积分扣减并记一条 HOLD 流水
+ * （业务键唯一：同一业务动作重复调用不重复扣减，返回 created=false）。可用积分不足抛 INSUFFICIENT_CREDITS；
+ * 冻结已结束抛 HOLD_FINALIZED。对账口径不变：held = Σ HELD 冻结金额 = Σ delta_held。
+ */
+export async function increaseHold(
+  db: Db,
+  holdId: string,
+  extra: number,
+  businessKey: string,
+): Promise<HoldResult> {
+  requireInt(extra, 1, '追加冻结金额');
+  if (!businessKey) throw invalid('业务键不能为空');
+  return inTransaction(db, async (tx) => {
+    const h = await lockHold(tx, holdId);
+    const done = await tx.creditLedger.findUnique({ where: { businessKey } });
+    if (done) {
+      if (done.holdId !== h.id || done.deltaHeld !== extra)
+        throw new CreditsError('IDEMPOTENCY_CONFLICT', '业务键已被不同参数的追加冻结使用');
+      return { hold: h, created: false };
+    }
+    if (h.status !== 'HELD') throw new CreditsError('HOLD_FINALIZED', '冻结已结束，不能追加');
+    await debitAvailable(tx, h.userId, extra, true);
+    await tx.creditLedger.create({
+      data: {
+        userId: h.userId,
+        businessKey,
+        type: 'HOLD',
+        deltaAvailable: -extra,
+        deltaHeld: extra,
+        holdId: h.id,
+        jobId: h.jobId,
+        runId: h.runId,
+      },
+    });
+    const hold = await tx.creditHold.update({
+      where: { id: h.id },
+      data: { amount: { increment: extra } },
+    });
+    return { hold, created: true };
+  });
+}
+
 // ───────────── 结算 / 释放 ─────────────
 
 /** 锁定冻结行：同一冻结的并发结算/释放串行化，终态只能到达一次（REQ-003.03）。 */

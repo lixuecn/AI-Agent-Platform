@@ -48,7 +48,7 @@ test('15 REQ-005：从模板发布任务，运行图节点依次执行中 → �
   await expect(page.getByText('营销文案').first()).toBeVisible();
   await expect(page.getByText('配图生成').first()).toBeVisible();
   await expect(page.getByText('上游节点输出：营销文案（文本）')).toBeVisible();
-  await page.getByRole('checkbox').check();
+  await page.getByRole('checkbox', { name: /我已确认/ }).check();
   await page.getByRole('button', { name: /确认\s*提交/ }).click();
   await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
 

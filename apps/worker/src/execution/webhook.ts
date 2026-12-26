@@ -59,7 +59,7 @@ export async function processWebhookEvent(
     where: { id: ev.invocationId },
     select: { nodeRun: { select: { id: true, runId: true, nodeKey: true } } },
   });
-  if (!node) return { result: 'skipped' };
+  if (!node?.nodeRun) return { result: 'skipped' };
   const runId = node.nodeRun.runId;
   const claim = CLAIM[ev.type];
   if (!claim) {
@@ -103,8 +103,8 @@ export async function processWebhookEvent(
       );
       const ref = {
         id: ev.invocationId,
-        nodeRunId: node.nodeRun.id,
-        nodeKey: node.nodeRun.nodeKey,
+        nodeRunId: node.nodeRun!.id,
+        nodeKey: node.nodeRun!.nodeKey,
         leaseFence: inv.leaseFence,
       };
       const ok = await markUncertain(
@@ -214,7 +214,7 @@ export async function flushDeltas(deps: ExecDeps, invocationId: string): Promise
     where: { id: invocationId },
     select: { nodeRun: { select: { runId: true, nodeKey: true } } },
   });
-  if (!inv) return { result: 'skipped' };
+  if (!inv?.nodeRun) return { result: 'skipped' };
   const { runId, nodeKey } = inv.nodeRun;
   return db.$transaction(async (tx) => {
     const run = await runs.lockRun(tx, runId);

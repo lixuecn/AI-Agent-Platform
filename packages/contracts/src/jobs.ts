@@ -3,6 +3,7 @@ import type { RunWorkflowView } from './workflow';
 import type { ArtifactView } from './delivery';
 import { DATA_POLICIES, EXECUTION_MODES } from './registry';
 import type { MatchFilterReason } from './marketplace';
+import type { SwitchRequestView } from './failover';
 
 /**
  * 13 任务、报价与调用执行（PRD §4.4、FR-07、FR-09、FR-14、§11.2）。
@@ -40,6 +41,8 @@ export const NODE_RUN_STATUSES = [
   'READY',
   'RUNNING',
   'WAITING_EXTERNAL',
+  /** 21：原服务失败、切换到超出用户授权范围的候选，等待用户确认 */
+  'WAITING_CONFIRMATION',
   'SUCCEEDED',
   'FAILED',
   'SKIPPED',
@@ -66,6 +69,8 @@ export const ASSIGNMENT_STATUSES = [
   'DECLINED',
   'EXPIRED',
   'CANCELLED',
+  /** 21：故障切换后被新分配取代（历史保留） */
+  'REPLACED',
 ] as const;
 export type AssignmentStatus = (typeof ASSIGNMENT_STATUSES)[number];
 
@@ -97,7 +102,8 @@ export const RUN_TRANSITIONS: Table<RunStatus> = {
     'SUCCEEDED',
     'FAILED',
   ],
-  WAITING_EXTERNAL: ['CANCEL_REQUESTED', 'UNKNOWN_OUTCOME', 'SUCCEEDED', 'FAILED'],
+  // 21：异步任务确定失败后转入故障切换，Run 回到 RUNNING 重新派发
+  WAITING_EXTERNAL: ['CANCEL_REQUESTED', 'UNKNOWN_OUTCOME', 'SUCCEEDED', 'FAILED', 'RUNNING'],
   RETRY_WAIT: ['RUNNING', 'CANCELLED', 'FAILED', 'UNKNOWN_OUTCOME'],
   CANCEL_REQUESTED: ['CANCELLED', 'UNKNOWN_OUTCOME'],
   UNKNOWN_OUTCOME: ['SUCCEEDED', 'FAILED', 'CANCELLED'],
@@ -106,11 +112,16 @@ export const RUN_TRANSITIONS: Table<RunStatus> = {
   CANCELLED: [],
 };
 
+/**
+ * 21 故障切换：确定未交付的 READY / RUNNING 节点改绑到新服务后回到 READY 重新派发（自动切换），
+ * 或进入 WAITING_CONFIRMATION 等用户确认；确认后回到 READY，拒绝或过期转 FAILED。
+ */
 export const NODE_RUN_TRANSITIONS: Table<NodeRunStatus> = {
   PENDING: ['READY', 'SKIPPED', 'CANCELLED'],
-  READY: ['RUNNING', 'FAILED', 'CANCELLED'],
-  RUNNING: ['WAITING_EXTERNAL', 'SUCCEEDED', 'FAILED', 'CANCELLED'],
-  WAITING_EXTERNAL: ['SUCCEEDED', 'FAILED', 'CANCELLED'],
+  READY: ['RUNNING', 'FAILED', 'CANCELLED', 'WAITING_CONFIRMATION'],
+  RUNNING: ['WAITING_EXTERNAL', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'READY', 'WAITING_CONFIRMATION'],
+  WAITING_EXTERNAL: ['SUCCEEDED', 'FAILED', 'CANCELLED', 'READY', 'WAITING_CONFIRMATION'],
+  WAITING_CONFIRMATION: ['READY', 'FAILED', 'CANCELLED'],
   SUCCEEDED: [],
   FAILED: [],
   SKIPPED: [],
@@ -131,11 +142,12 @@ export const INVOCATION_TRANSITIONS: Table<AgentInvocationStatus> = {
 
 export const ASSIGNMENT_TRANSITIONS: Table<AssignmentStatus> = {
   PROPOSED: ['ACCEPTED', 'DECLINED', 'EXPIRED', 'CANCELLED'],
-  ACCEPTED: ['DISPATCHED', 'CANCELLED'],
-  DISPATCHED: ['CANCELLED'],
+  ACCEPTED: ['DISPATCHED', 'CANCELLED', 'REPLACED'],
+  DISPATCHED: ['CANCELLED', 'REPLACED'],
   DECLINED: [],
   EXPIRED: [],
   CANCELLED: [],
+  REPLACED: [],
 };
 
 export const STATE_MACHINES = {
@@ -354,6 +366,8 @@ export interface QuoteView {
   requiresConfirmation: true;
   /** 15：模板任务的工作流版本 */
   workflow?: { workflowId: string; versionId: string; version: number; name: string };
+  /** 21：任务模式（指定服务的任务不提供“允许自动切换”，故障时只发确认请求） */
+  mode: 'agent' | 'auto' | 'template';
 }
 
 /** 无候选（422 NO_MATCHING_AGENT）的详情：过滤原因统计，不虚构候选。 */
@@ -369,6 +383,11 @@ export const createJobSchema = z.object({
   budgetCredits: z.number().int().min(1).max(10_000_000),
   /** 用户确认的数据接收方（服务 ID），必须与报价完全一致 */
   confirmedDataRecipients: z.array(z.string().uuid()).min(1),
+  /**
+   * 21：原服务失败时允许平台自动切换到价格不高于原报价项、数据政策不更宽松的兼容服务
+   * （同样的字段与附件会发给新服务）。默认不允许；指定服务的任务忽略此项（只生成确认请求）。
+   */
+  allowAutoSwitch: z.boolean().optional(),
 });
 export type CreateJobRequest = z.infer<typeof createJobSchema>;
 
@@ -427,6 +446,10 @@ export const RUN_EVENT_TYPES = [
   'invocation.cancel_sent',
   'message.delta',
   'message.delta_truncated',
+  // 21：节点自动切换到新服务；生成切换确认请求；确认、拒绝或过期
+  'node.switched',
+  'node.switch_requested',
+  'node.switch_resolved',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -449,6 +472,11 @@ export const runEventPayloadSchema = z
     runId: z.string().uuid().optional(),
     /** 20：合并后的流式片段文本（服务方声明允许流式，单事件 ≤ 4 KB） */
     text: z.string().max(8192).optional(),
+    /** 21：切换前后的服务（名称为展示用摘要）与切换确认请求 */
+    fromAgentId: z.string().uuid().optional(),
+    toAgentId: z.string().uuid().optional(),
+    agentName: z.string().max(200).optional(),
+    switchRequestId: z.string().uuid().optional(),
   })
   .strict();
 export type RunEventPayload = z.infer<typeof runEventPayloadSchema>;
@@ -470,7 +498,11 @@ export type StatusJobData = { kind: 'status'; invocationId: string; pollNo: numb
 export type ArtifactIngestJobData = { kind: 'artifact-ingest'; nodeRunId: string };
 export type RecoveryJobData = { kind: 'tick' };
 /** 15：工作流编排（受理后启动、节点终态后推进；载荷只含 Run ID） */
-export type WorkflowControlJobData = { kind: 'advance'; runId: string };
+export type WorkflowControlJobData =
+  | { kind: 'advance'; runId: string }
+  /** 21：节点确定未交付后的故障切换（事务外匹配，再在 Run 行锁内复核并切换、请求确认或按失败收尾） */
+  | FailoverJobData;
+export type FailoverJobData = { kind: 'failover'; nodeRunId: string; invocationId: string };
 /** 18：判定成功的核对，向服务方查询一次结果（与状态查询同一队列） */
 export type ReconcileJobData = { kind: 'reconcile'; reconciliationId: string };
 /** 09：接口测试的后台端到端查询（与状态查询同一队列；载荷只含测试记录 ID 与序号） */
@@ -482,6 +514,8 @@ export type WebhookJobData = { kind: 'webhook'; webhookEventId: string };
 export type DeltaFlushJobData = { kind: 'delta-flush'; invocationId: string };
 /** 20：向服务方发出取消请求（attemptNo 从 1 开始，暂时失败最多 3 次） */
 export type RemoteCancelJobData = { kind: 'cancel'; invocationId: string; attemptNo: number };
+/** 21：调用结果写入后重新评估该 Agent 的熔断状态 */
+export type BreakerJobData = { kind: 'breaker'; agentId: string };
 
 export const OUTBOX_TOPICS = [
   'agent-dispatch',
@@ -492,7 +526,9 @@ export const OUTBOX_TOPICS = [
   'invocation-reconcile',
   'agent-test-status',
   'agent-webhook',
+  'node-failover',
   'agent-cancel',
+  'agent-breaker',
 ] as const;
 export type OutboxTopic = (typeof OUTBOX_TOPICS)[number];
 
@@ -575,6 +611,22 @@ export interface NodeRunView {
   startedAt: string | null;
   finishedAt: string | null;
   invocation: InvocationView | null;
+  /** 21：已切换次数，以及切换前失败的原调用（保留可查，按时间先后） */
+  switchCount: number;
+  replacedInvocations: ReplacedInvocationView[];
+}
+
+/** 21：故障切换前失败的原调用 */
+export interface ReplacedInvocationView {
+  id: string;
+  agentId: string;
+  agentName: string;
+  version: number;
+  status: AgentInvocationStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  finishedAt: string | null;
 }
 
 export interface RunCostView {
@@ -606,6 +658,8 @@ export interface RunView {
   artifacts: ArtifactView[];
   /** 15：模板任务的冻结工作流（单服务任务为 null） */
   workflow: RunWorkflowView | null;
+  /** 21：切换确认请求（含已处理的） */
+  switchRequests: SwitchRequestView[];
 }
 
 export interface AssignmentView {

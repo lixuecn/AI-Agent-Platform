@@ -119,7 +119,30 @@ export interface AgentMonitorView {
   metrics: AgentMetricsSummary;
   /** 按小时窗口的指标（回算结果，最多滞后一个回算周期），按时间倒序 */
   hourly: AgentMetricsHour[];
+  /** 21：熔断状态与最近的状态变化（原因与指标快照） */
+  breaker: AgentBreakerView;
 }
+
+export interface AgentBreakerView {
+  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+  reason: string | null;
+  /** OPEN 的冷却截止时刻 */
+  openUntil: string | null;
+  cooldownMs: number;
+  events: {
+    fromState: string;
+    toState: string;
+    reason: string;
+    snapshot: Record<string, unknown>;
+    createdAt: string;
+  }[];
+}
+
+export const BREAKER_STATE_LABELS: Record<AgentBreakerView['state'], string> = {
+  CLOSED: '正常',
+  OPEN: '熔断中',
+  HALF_OPEN: '半开探测',
+};
 
 /** 监控查询的时间范围：默认最近 24 小时，最长 7 天（原始探测记录保留期）。 */
 export const MONITOR_DEFAULT_RANGE_MS = 24 * 3600_000;

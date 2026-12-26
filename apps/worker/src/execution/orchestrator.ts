@@ -100,8 +100,12 @@ async function advanceOnce(
         include: { invocation: { select: { status: true, mayHaveExecuted: true } } },
       });
       const byKey = new Map(nodes.map((n) => [n.nodeKey, n]));
+      // 21：等待确认切换服务的节点对编排器而言仍在执行中（不派发下游、不判定完成）
       const states: Record<string, NodeState> = Object.fromEntries(
-        nodes.map((n) => [n.nodeKey, n.status as NodeState]),
+        nodes.map((n) => [
+          n.nodeKey,
+          (n.status === 'WAITING_CONFIRMATION' ? 'RUNNING' : n.status) as NodeState,
+        ]),
       );
       const abort = !!meta.deadlineAt && meta.deadlineAt.getTime() <= Date.now();
       let failure: { code: string; message: string } | null = meta.errorCode
@@ -168,6 +172,9 @@ async function advanceOnce(
             if (!['READY', 'RUNNING'].includes(states[n.nodeKey]!)) continue;
             const inv = n.invocation;
             if (inv && IN_FLIGHT.includes(inv.status)) continue;
+            // 21：调用已确定失败、等待故障切换任务的节点：切换任务看到失败中会按原失败收尾（保留失败原因）。
+            // 等待确认切换的节点（原调用同样是 FAILED）直接停止，待确认请求随之作废
+            if (inv?.status === 'FAILED' && n.status !== 'WAITING_CONFIRMATION') continue;
             if (await runs.cancelNode(tx, runId, { id: n.id, nodeKey: n.nodeKey }, 'CANCELLED')) {
               states[n.nodeKey] = 'CANCELLED';
               progressed = true;
@@ -194,7 +201,15 @@ async function advanceOnce(
               needReload.add(id);
               continue;
             }
-            const ok = await runs.transition(tx, 'nodeRun', n.id, 'READY', { readyAt: new Date() });
+            // 只从 PENDING 推进（21 起 READY 也可由执行中/等待确认转入，那是故障切换的重新派发）
+            const ok = await runs.transition(
+              tx,
+              'nodeRun',
+              n.id,
+              'READY',
+              { readyAt: new Date() },
+              { status: 'PENDING' },
+            );
             if (!ok) continue;
             progressed = true;
             const upstream: Record<string, UpstreamOutput> = {};

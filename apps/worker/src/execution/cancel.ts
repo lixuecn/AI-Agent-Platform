@@ -43,7 +43,8 @@ export async function cancelRemote(
       },
     },
   });
-  if (!inv || inv.status !== 'ACCEPTED' || !inv.externalTaskId) return { result: 'skipped' };
+  if (!inv || inv.status !== 'ACCEPTED' || !inv.externalTaskId || !inv.nodeRun)
+    return { result: 'skipped' };
   const node = inv.nodeRun;
   if (node.run.status !== 'CANCEL_REQUESTED') return { result: 'skipped' };
   const target = targetOf(node.assignment.agentVersion, node.assignment.subtask.capabilityId);

@@ -67,7 +67,7 @@ export async function pollInvocation(
       },
     },
   });
-  if (!inv || inv.status !== 'ACCEPTED' || !inv.externalTaskId) return 'skipped';
+  if (!inv || inv.status !== 'ACCEPTED' || !inv.externalTaskId || !inv.nodeRun) return 'skipped';
   const claimed = await db.agentInvocation.updateMany({
     where: { id: invocationId, status: 'ACCEPTED', pollCount: pollNo - 1 },
     data: {

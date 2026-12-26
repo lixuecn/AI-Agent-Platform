@@ -171,6 +171,7 @@ describe('10 REQ-004 开发者服务监控（健康、并发与调用指标）',
     expect(res.body).toEqual({
       health: { status: 'UNKNOWN', reason: null, changedAt: null, nextProbeAt: null },
       checks: [],
+      breaker: { state: 'CLOSED', reason: null, openUntil: null, cooldownMs: 120_000, events: [] },
       checksTruncated: false,
       concurrency: { current: 0, pendingReconcile: 0, limit: null },
       metrics: {

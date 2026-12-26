@@ -162,6 +162,8 @@ export interface AgentOpts {
   /** 20：注册取消地址（异步）、声明允许流式片段 */
   cancel?: boolean;
   streaming?: boolean;
+  /** 21：数据政策（默认 task-input-only） */
+  dataPolicy?: string;
 }
 
 /** 已发布的外部 Agent：Endpoint 指向桩服务，凭据加密保存并授权给 127.0.0.1。 */
@@ -214,7 +216,7 @@ export async function publishAgent(db: PrismaClient, base: string, o: AgentOpts 
       priceMode: c > 0 ? 'fixed' : 'free',
       priceCredits: c,
       limits: { maxConcurrency: o.maxConcurrency ?? 5, timeoutSeconds },
-      dataPolicy: 'task-input-only',
+      dataPolicy: o.dataPolicy ?? 'task-input-only',
       credentialRef: cred.credentialRef,
       endpoint: {
         create: {
@@ -255,8 +257,12 @@ export async function acceptJob(
     attachmentIds?: string[];
     confirmedAttachmentIds?: string[];
     ownerId?: string;
+    /** 21：任务模式（默认 AGENT：指定服务）与下单时是否允许自动切换 */
+    mode?: 'AGENT' | 'AUTO';
+    allowAutoSwitch?: boolean;
   } = {},
 ) {
+  const mode = o.mode ?? 'AGENT';
   const budget = o.budget ?? 200;
   const ownerId =
     o.ownerId ??
@@ -284,7 +290,7 @@ export async function acceptJob(
         ownerId,
         title: '文案',
         description: '写文案',
-        mode: 'AGENT',
+        mode,
         input: { prompt: '咖啡' },
         attachmentIds: attachments,
         inputDigest: 'x',
@@ -314,7 +320,7 @@ export async function acceptJob(
         ownerId,
         title: '文案',
         description: '写文案',
-        mode: 'AGENT',
+        mode,
         input: { prompt: '咖啡' },
         attachmentIds: attachments,
         budgetCredits: budget,
@@ -362,6 +368,7 @@ export async function acceptJob(
         runId,
         quoteId: quote.id,
         recipients: recipients as Prisma.InputJsonValue,
+        allowAutoSwitch: o.allowAutoSwitch ?? false,
       },
     });
     if (attachments.length)
@@ -413,6 +420,8 @@ export async function acceptTemplate(
     maxMs?: number;
     nodeTimeoutSeconds?: number;
     attachmentIds?: string[];
+    /** 21：下单时允许自动切换 */
+    allowAutoSwitch?: boolean;
   } = {},
 ) {
   const wf = compileWorkflow(def);
@@ -561,6 +570,7 @@ export async function acceptTemplate(
         runId,
         quoteId: quote.id,
         recipients: recipients as Prisma.InputJsonValue,
+        allowAutoSwitch: o.allowAutoSwitch ?? false,
       },
     });
     if (attachments.length)

@@ -19,3 +19,4 @@ export * as workflows from './repositories/workflows';
 export * as acceptance from './repositories/acceptance';
 export * as webhooks from './repositories/webhooks';
 export * as reconciliations from './repositories/reconciliations';
+export * as failover from './repositories/failover';

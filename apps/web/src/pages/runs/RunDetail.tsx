@@ -2,6 +2,7 @@ import { Card, Flex, Typography } from 'antd';
 import { Link, useParams } from 'react-router-dom';
 import { ErrorState, Loading } from '../../components/state';
 import { LiveRunPanel } from '../../features/runs/LiveRunPanel';
+import { SwitchRequests } from '../../features/runs/SwitchRequests';
 import { useLiveRun } from '../../features/runs/useLiveRun';
 import { usePageTitle } from '../../lib/use-page-title';
 
@@ -21,6 +22,7 @@ export function RunDetail() {
         </Typography.Title>
         <Link to={`/jobs/${r.jobId}`}>返回任务</Link>
       </Flex>
+      <SwitchRequests jobId={r.jobId} runId={r.id} requests={r.switchRequests ?? []} />
       <Card className="glass">
         <LiveRunPanel run={r} events={events} stream={stream} />
       </Card>

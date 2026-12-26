@@ -3,8 +3,13 @@ import { ARTIFACT_LIMITS, JOB_LIMITS } from '@agent-studio/contracts';
 import { generateKey } from '@agent-studio/agent-runtime';
 import { type Prisma, runs, type TransactionClient } from '@agent-studio/database';
 import { sanitizeFilename } from '@agent-studio/tools';
-import { LeaseError, releaseLease, releaseReconciledLease } from '@agent-studio/service-governance';
+import {
+  LeaseError,
+  releaseLease,
+  releaseReconciledLease,
+} from '@agent-studio/service-governance';
 import type { ExecDeps } from './deps.js';
+import { deferOrFailNode } from './failover.js';
 
 type Tx = TransactionClient;
 
@@ -248,7 +253,10 @@ export function artifactName(a: { name?: string; mimeType: string }, ordinal: nu
   return a.name ? sanitizeFilename(a.name, fallback) : fallback;
 }
 
-/** 失败（确定未交付）：调用失败、释放占用；Run 失败并全部释放冻结（已请求取消的以取消收尾）。 */
+/**
+ * 失败（确定未交付）：调用失败、释放占用；Run 失败并全部释放冻结（已请求取消的以取消收尾）。
+ * 21：符合条件时改为故障切换（见 failover.ts），节点暂不结束。
+ */
 export async function completeFailure(
   tx: Tx,
   run: runs.LockedRun,
@@ -293,11 +301,13 @@ export async function completeFailure(
       });
     await runs.cancelRun(tx, run);
   } else
-    await runs.failNode(
+    // 21：确定未交付 → 可以切换时投递故障切换（节点暂不结束），否则按原失败处理
+    await deferOrFailNode(
       tx,
       run,
       { id: inv.nodeRunId, nodeKey: inv.nodeKey },
       { errorCode: f.code, message: f.message },
+      inv.id,
     );
 }
 
@@ -322,6 +332,7 @@ export async function markUncertain(
   );
   if (!ok) return false;
   await holdUntilSafeExpiry(tx, inv.id, inv.leaseFence);
+  // 21：结果不明计入熔断失败，但不切换（REQ-002）
   await runs.appendRunEvent(tx, run.id, 'invocation.uncertain', {
     nodeId: inv.nodeKey,
     errorCode: f.code,
