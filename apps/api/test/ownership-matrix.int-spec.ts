@@ -41,6 +41,7 @@ it('AT-02 逐路由验证跨账号订单、运行、通知和开发者 Agent 的
       },
       'post /developer/agents/{id}/publish': { draftRevision: 1 },
       'post /developer/agents/{id}/test': { mode: 'contract', input: { prompt: 'test' } },
+      'post /developer/agents/{id}/webhook-secret': { expectedVersion: 0 },
       'post /jobs/{id}/review': { decision: 'accept', settleCredits: 22, runId },
       'post /jobs/{id}/redo': { heldCredits: 100, runId },
       'post /jobs/{id}/ratings': { agentId, rating: 5 },

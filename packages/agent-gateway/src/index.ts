@@ -16,3 +16,4 @@ export { legacyContent } from './adapters/legacy-messages';
 export * from './gateway';
 export * from './artifacts/download';
 export * from './interface-test';
+export * from './webhook-signature';

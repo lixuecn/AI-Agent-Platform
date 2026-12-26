@@ -582,6 +582,8 @@ export async function dispatchNode(deps: ExecDeps, nodeRunId: string): Promise<D
           `status:${invId}:1`,
           outcome.pollAfterMs,
         );
+        // 20：取消请求期间刚被受理的调用，同样向服务方发出取消请求
+        if (r.status === 'CANCEL_REQUESTED') await runs.requestRemoteCancel(tx, r.id);
         return 'accepted' as const;
       }
       return handleFailure(tx, r, ref, outcome, attemptNo, deadline, mayHaveExecuted);

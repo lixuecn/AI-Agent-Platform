@@ -2,7 +2,13 @@ import { PROTOCOL_VERSION } from '@agent-studio/contracts';
 import { classifyError, classifyHttpStatus, failure } from '../classify';
 import { redactText } from '../redact';
 import { MAX_CALL_RESPONSE_BYTES } from '../transport/safe-client';
-import type { InvocationOutcome, InvokeParams, StatusOutcome, StatusParams } from '../types';
+import type {
+  CancelOutcome,
+  InvocationOutcome,
+  InvokeParams,
+  StatusOutcome,
+  StatusParams,
+} from '../types';
 import {
   ACCEPT_TIMEOUT_MS,
   acceptOutput,
@@ -175,4 +181,46 @@ export async function queryStatusHttpV1(
         ctx.classify,
       );
   }
+}
+
+/**
+ * 远程取消（20 REQ-005，PRD §8.1）：POST 注册的取消地址（只填入编码后的 externalTaskId），使用同一凭据与受控出站。
+ * 2xx 表示服务方已接收取消请求；终态仍需状态查询确认。
+ */
+export async function cancelHttpV1(p: StatusParams, ctx: AdapterContext): Promise<CancelOutcome> {
+  const { target } = p;
+  if (!target.cancelUrlTemplate)
+    return failure(
+      'FAILED_PERMANENT',
+      'AGENT_ENDPOINT_GONE',
+      '未注册取消地址',
+      false,
+      ctx.classify,
+    );
+  let res;
+  try {
+    res = await ctx.client.request({
+      method: 'POST',
+      url: statusUrl(target.cancelUrlTemplate, p.externalTaskId),
+      headers: buildHeaders(ctx.token, p.requestId, `${p.invocationId}:cancel`),
+      body: JSON.stringify({
+        protocolVersion: PROTOCOL_VERSION,
+        invocationId: p.invocationId,
+        externalTaskId: p.externalTaskId,
+      }),
+      timeoutMs: STATUS_TIMEOUT_MS,
+      maxBytes: MAX_CALL_RESPONSE_BYTES,
+      signal: p.signal,
+    });
+  } catch (err) {
+    // 取消可安全重复发送：网络失败按暂时失败处理
+    const f = classifyError(err, { ...ctx.classify, idempotent: true });
+    return f.class === 'UNKNOWN' ? { ...f, class: 'RETRYABLE', autoRetry: true } : f;
+  }
+  if (res.status >= 200 && res.status < 300) return { kind: 'requested', httpStatus: res.status };
+  const json = parseJson(res.body);
+  return classifyHttpStatus(res.status, json.ok ? json.value : undefined, res.headers, {
+    ...ctx.classify,
+    idempotent: true,
+  });
 }

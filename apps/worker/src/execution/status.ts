@@ -11,7 +11,33 @@ const QUERY_TIMEOUT_MS = 30_000;
 const CLAIM_GRACE_MS = 15_000;
 
 export type PollResult =
-  'skipped' | 'running' | 'succeeded' | 'processing' | 'failed' | 'unknown' | 'late' | 'cancelled';
+  | 'skipped'
+  | 'running'
+  | 'succeeded'
+  | 'processing'
+  | 'failed'
+  | 'unknown'
+  | 'late'
+  | 'cancelled'
+  /** 20：回调声明的终态与查询结果不一致，已转结果不明 */
+  | 'conflict';
+
+/** 20：回调声明的终态；与查询得到的终态严格比较（FAILED 与 CANCELLED 也不互相替代） */
+export type TerminalClaim = 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
+
+const CLAIM_LABEL: Record<TerminalClaim, string> = {
+  SUCCEEDED: '成功',
+  FAILED: '失败',
+  CANCELLED: '已取消',
+};
+
+/** 查询结果对应的外部终态；仍在执行、查询暂时失败或无法核对时为 null */
+export function observedOutcome(outcome: StatusOutcome): TerminalClaim | null {
+  if (outcome.kind === 'succeeded') return 'SUCCEEDED';
+  if (outcome.kind === 'failed' && outcome.code === 'AGENT_TASK_FAILED') return 'FAILED';
+  if (outcome.kind === 'failed' && outcome.code === 'AGENT_TASK_CANCELLED') return 'CANCELLED';
+  return null;
+}
 
 /**
  * agent-status（13 DES-006）：按注册的状态地址查询异步任务。
@@ -118,18 +144,57 @@ export async function pollInvocation(
     invocationId: inv.id,
     phase: 'status',
   });
+  /**
+   * 20 D-01：服务方回调声明过终态时，任何一次查询（回调触发、取消确认、普通退避、恢复补投）得到的终态
+   * 都与声明严格比较；不一致则不依据任何一方收尾，转结果不明人工核对。在 Run 锁内重读声明，
+   * 与回调认领（同样先锁 Run）串行，不会漏掉查询期间刚写入的声明。
+   */
+  const observed = observedOutcome(outcome);
+  const settleOrConflict = <T>(
+    settle: (tx: Parameters<typeof completeFailure>[0], r: runs.LockedRun) => Promise<T>,
+  ) =>
+    finish(async (tx, r) => {
+      const cur = await tx.agentInvocation.findUniqueOrThrow({
+        where: { id: invocationId },
+        select: { claimedOutcome: true },
+      });
+      const claim = cur.claimedOutcome as TerminalClaim | null;
+      if (claim && observed && claim !== observed) {
+        deps.logger.warn(
+          { alert: 'WEBHOOK_STATUS_CONFLICT', invocationId, claimed: claim, observed },
+          'webhook conflicts with status query',
+        );
+        const message = `回调声明${CLAIM_LABEL[claim]}，状态查询为${CLAIM_LABEL[observed]}，结果待核对`;
+        const ok = await markUncertain(
+          tx,
+          r,
+          ref,
+          { class: 'UNKNOWN', code: 'WEBHOOK_CONFLICT', message },
+          own,
+        );
+        // 期间被更新的查询取代或已被收口：本次只算迟到观测，不记“已转人工核对”
+        return ok ? ('conflict' as const) : ('late' as const);
+      }
+      return settle(tx, r);
+    });
+
   if (outcome.kind === 'succeeded') {
+    // 声明一经写入不再改变：已声明非成功时直接走冲突，不先把输出写入对象存储（CR 第 2 轮后续事项）
+    const pre = await db.agentInvocation.findUnique({
+      where: { id: invocationId },
+      select: { claimedOutcome: true },
+    });
+    if (pre?.claimedOutcome && pre.claimedOutcome !== 'SUCCEEDED')
+      return settleOrConflict(async () => 'late' as const);
     const out = await prepareOutput(deps, outcome);
-    const r = await finish((tx, run) => completeSuccess(tx, run, ref, out, own));
-    return r;
+    return settleOrConflict((tx, run) => completeSuccess(tx, run, ref, out, own));
   }
   // 服务方报告任务失败或取消：确定未交付
-  if (
-    outcome.kind === 'failed' &&
-    (outcome.code === 'AGENT_TASK_FAILED' || outcome.code === 'AGENT_TASK_CANCELLED')
-  ) {
-    await finish((tx, r) => completeFailure(tx, r, ref, outcome as never, own));
-    return 'failed';
+  if (observed === 'FAILED' || observed === 'CANCELLED') {
+    return settleOrConflict(async (tx, r) => {
+      await completeFailure(tx, r, ref, outcome as never, own);
+      return 'failed' as const;
+    });
   }
   // 地址失效、凭据失效等永久错误：无法继续核对 → 结果不明（对方可能仍在执行）
   if (outcome.kind === 'failed' && outcome.class === 'FAILED_PERMANENT') {
@@ -139,7 +204,9 @@ export async function pollInvocation(
 
   // 仍在执行，或查询暂时失败：按退避排下一次查询
   const delay = pollDelayMs(inv.pollAfterMs ?? 2_000, pollNo);
+  // 锁顺序与收口、取消、流式刷写一致：先 Run 后调用（CR M-02）
   await db.$transaction(async (tx) => {
+    if (!(await runs.lockRun(tx, node.runId))) return;
     const ok = await tx.agentInvocation.updateMany({
       where: { id: invocationId, status: 'ACCEPTED', pollCount: pollNo },
       data: { nextPollAt: new Date(Date.now() + delay) },

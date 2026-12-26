@@ -27,7 +27,41 @@ function nodeStatusTag(n: NodeRunView) {
 
 const nodeName = (n: NodeRunView) => n.label ?? `节点 ${n.nodeKey}`;
 
-function NodeCard({ n, template }: { n: NodeRunView; template?: boolean }) {
+/** 20：服务方推送的流式片段（已合并），按节点拼接；最终输出出现后不再显示 */
+interface StreamPreview {
+  text: string;
+  truncated: boolean;
+}
+
+function streamPreviews(events: RunEventView[]): Map<string, StreamPreview> {
+  const map = new Map<string, StreamPreview>();
+  for (const e of events) {
+    const key = e.payload.nodeId;
+    if (!key) continue;
+    if (e.type === 'message.delta' && e.payload.text) {
+      const cur = map.get(key) ?? { text: '', truncated: false };
+      cur.text += e.payload.text;
+      map.set(key, cur);
+    } else if (e.type === 'message.delta_truncated') {
+      const cur = map.get(key) ?? { text: '', truncated: false };
+      cur.truncated = true;
+      map.set(key, cur);
+    }
+  }
+  return map;
+}
+
+const LIVE_NODE = new Set(['RUNNING', 'WAITING_EXTERNAL']);
+
+function NodeCard({
+  n,
+  template,
+  stream,
+}: {
+  n: NodeRunView;
+  template?: boolean;
+  stream?: StreamPreview;
+}) {
   const inv = n.invocation;
   const title = template
     ? `${nodeName(n)}${n.required ? '' : '（可选）'} · ${n.agentName} v${n.version}`
@@ -42,6 +76,19 @@ function NodeCard({ n, template }: { n: NodeRunView; template?: boolean }) {
       <Flex vertical gap={8}>
         {n.errorMessage && (
           <Alert type="error" showIcon message={n.errorMessage} description={n.errorCode} />
+        )}
+        {stream && n.outputText === null && LIVE_NODE.has(n.status) && (
+          <div data-testid="node-stream">
+            <Typography.Text type="secondary">实时内容（服务方推送，仅供预览）：</Typography.Text>
+            <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
+              {stream.text}
+            </Typography.Paragraph>
+            {stream.truncated && (
+              <Typography.Text type="warning">
+                实时内容超过上限，后续片段不再显示，请以完成后的结果为准
+              </Typography.Text>
+            )}
+          </div>
         )}
         {n.outputText !== null && (
           <div>
@@ -123,8 +170,12 @@ function eventDetail(e: RunEventView): string {
 /** 日志：分配、调用受理、重试、状态不明、错误摘要、产物入库、费用变化；按节点筛选（REQ-004.03）。 */
 function EventLog({ run, events }: { run: RunView; events: RunEventView[] }) {
   const [node, setNode] = useState<string>('');
+  // 流式片段在节点卡片中展示，不进入日志（数量多且不是状态变化）
   const shown = useMemo(
-    () => (node ? events.filter((e) => e.payload.nodeId === node) : events),
+    () =>
+      events.filter(
+        (e) => e.type !== 'message.delta' && (!node || e.payload.nodeId === node),
+      ),
     [events, node],
   );
   return (
@@ -170,7 +221,7 @@ function EventLog({ run, events }: { run: RunView; events: RunEventView[] }) {
  * 模板任务运行图（15 REQ-005）：冻结版本的只读图，节点颜色随实时快照变化；
  * 点击节点查看结果、调用与错误（刷新后由快照恢复）。
  */
-function RunGraph({ run }: { run: RunView }) {
+function RunGraph({ run, streams }: { run: RunView; streams: Map<string, StreamPreview> }) {
   const wf = run.workflow!;
   const [selected, setSelected] = useState<string | null>(null);
   const states = useMemo<Record<string, GraphNodeState>>(
@@ -212,7 +263,7 @@ function RunGraph({ run }: { run: RunView }) {
       />
       {focus ? (
         <>
-          <NodeCard n={focus} template />
+          <NodeCard n={focus} template stream={streams.get(focus.nodeKey)} />
           <Card size="small" title={`${nodeName(focus)} 的产物`}>
             <ArtifactList items={run.artifacts.filter((x) => x.nodeKey === focus.nodeKey)} />
           </Card>
@@ -234,6 +285,7 @@ export function LiveRunPanel({
   events: RunEventView[];
   stream: StreamState;
 }) {
+  const streams = useMemo(() => streamPreviews(events), [events]);
   return (
     <Flex vertical gap={12}>
       {stream === 'reconnecting' && (
@@ -281,7 +333,11 @@ export function LiveRunPanel({
           </Descriptions.Item>
         )}
       </Descriptions>
-      {run.workflow ? <RunGraph run={run} /> : run.nodes.map((n) => <NodeCard key={n.id} n={n} />)}
+      {run.workflow ? (
+        <RunGraph run={run} streams={streams} />
+      ) : (
+        run.nodes.map((n) => <NodeCard key={n.id} n={n} stream={streams.get(n.nodeKey)} />)
+      )}
       <Card size="small" title={run.workflow ? '全部产物' : '产物'}>
         <ArtifactList items={run.artifacts} />
       </Card>

@@ -84,6 +84,9 @@ export const EVENT_LABELS: Record<RunEventType, string> = {
   'job.closed': '人工处理：全额退还',
   'job.redo': '已重做，新的执行已开始',
   'invocation.reconciled': '人工核对结果',
+  'invocation.cancel_sent': '取消请求',
+  'message.delta': '服务方推送的实时内容',
+  'message.delta_truncated': '实时内容超过上限',
 };
 
 export const HOLD_STATUS_LABELS: Record<string, string> = {

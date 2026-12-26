@@ -27,6 +27,8 @@ export const envSchema = z.object({
   SMTP_URL: z.string().url().optional(),
   MAIL_FROM: z.string().default('Agent Studio <no-reply@localhost>'),
   WEB_BASE_URL: z.string().url().default('http://localhost:5173'),
+  /** 20：外部 Agent 访问平台 API 的地址（回调地址 = 本值 + /webhooks/agent/:agentId），与 Worker 同名配置一致 */
+  PUBLIC_API_BASE_URL: z.string().url().default('http://localhost:3000/api/v1'),
   /** Express trust proxy：默认不信任（直连时客户端可伪造 X-Forwarded-For 绕过 IP 限流）；部署在反向代理后设为代理层数，如 1。 */
   TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
   // 03 积分：注册赠送额（0 表示不赠送）与管理员单次调整上限
@@ -78,6 +80,13 @@ const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
       code: 'custom',
       path: ['AGENT_ALLOW_INSECURE_ENDPOINTS'],
       message: 'must not be enabled in production',
+    });
+  }
+  if (env.NODE_ENV === 'production' && !env.PUBLIC_API_BASE_URL.startsWith('https://')) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PUBLIC_API_BASE_URL'],
+      message: 'must use https in production',
     });
   }
   if (env.NODE_ENV === 'production' && !env.CREDENTIALS_MASTER_KEY) {

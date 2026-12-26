@@ -9,8 +9,9 @@ import { createModelAdapter } from './model-adapters/index.mjs';
 import { createArtifactHandler } from './routes/artifacts.mjs';
 import { createLegacyHandler } from './routes/legacy.mjs';
 import { CAPABILITIES, createTaskHandlers } from './routes/tasks.mjs';
+import { createNotifier } from './webhooks/notifier.mjs';
 
-const TASKS_RE = /^\/agents\/([a-z][a-z0-9-]*)\/tasks(?:\/([A-Za-z0-9_-]{1,200}))?$/;
+const TASKS_RE = /^\/agents\/([a-z][a-z0-9-]*)\/tasks(?:\/([A-Za-z0-9_-]{1,200})(\/cancel)?)?$/;
 const ARTIFACT_RE = /^\/artifacts\/([^/]+)$/;
 
 /**
@@ -28,12 +29,17 @@ export function createApp(config, deps = {}) {
     publicBaseUrl: () => publicBaseUrl,
     ttlSeconds: config.artifactUrlTtlSeconds,
   });
+  const notifier = createNotifier({ config: config.webhook, logger });
+  // 回调发送需要把存储的结果转为协议结构，tasks 在 runner 之后创建，用间接引用
+  let present = (row) => row;
   const runner = createImageRunner({
     store,
     artifacts,
     adapter,
     logger,
     concurrency: config.imageConcurrency,
+    onTransition: (id) => notifier.emit(store.get(id), present),
+    onProgress: (id, n, text) => notifier.delta(store.get(id), n, text),
   });
   const tasks = createTaskHandlers({
     store,
@@ -41,8 +47,10 @@ export function createApp(config, deps = {}) {
     adapter,
     runner,
     logger,
+    notifier,
     allowInsecureAttachmentUrls: config.allowInsecureAttachmentUrls,
   });
+  present = tasks.presentOutput;
   const legacy = createLegacyHandler({ adapter });
   const artifactHandler = createArtifactHandler({ artifacts });
 
@@ -64,9 +72,14 @@ export function createApp(config, deps = {}) {
 
     const m = TASKS_RE.exec(pathname);
     if (m) {
-      const [, capability, externalTaskId] = m;
+      const [, capability, externalTaskId, cancel] = m;
       requireAuth(req);
       if (!CAPABILITIES[capability]) throw new HttpError(404, 'CAPABILITY_NOT_FOUND', '能力不存在');
+      if (cancel) {
+        if (req.method !== 'POST')
+          throw new HttpError(405, 'METHOD_NOT_ALLOWED', '不支持的请求方法');
+        return tasks.cancel(res, capability, externalTaskId);
+      }
       if (!externalTaskId && req.method === 'POST') return tasks.create(req, res, capability);
       if (req.method === 'GET') {
         if (externalTaskId) return tasks.status(res, capability, externalTaskId);
@@ -132,6 +145,7 @@ export function createApp(config, deps = {}) {
     server,
     store,
     runner,
+    notifier,
     purge,
     async start() {
       purge();
@@ -146,6 +160,7 @@ export function createApp(config, deps = {}) {
         port,
         mode: adapter.mode,
         resumedTasks: resumed,
+        webhook: notifier.enabled,
       });
       return { port, url: `http://127.0.0.1:${port}` };
     },
@@ -155,6 +170,7 @@ export function createApp(config, deps = {}) {
       server.closeIdleConnections();
       await closed;
       await runner.close();
+      await notifier.drain();
       store.close();
     },
   };

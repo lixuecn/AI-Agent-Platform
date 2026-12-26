@@ -908,6 +908,20 @@
         }
       }
     },
+    "/developer/agents/limits": {
+      "get": {
+        "operationId": "DeveloperAgentsController_limits",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "default": {
+            "description": "错误，含 code、message、requestId"
+          }
+        }
+      }
+    },
     "/developer/agents/{id}": {
       "get": {
         "operationId": "DeveloperAgentsController_detail",
@@ -4399,6 +4413,103 @@
           },
           "default": {
             "description": "错误，含 code、message、requestId"
+          }
+        }
+      }
+    },
+    "/webhooks/agent/{agentId}": {
+      "post": {
+        "operationId": "WebhooksController_receive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "default": {
+            "description": "错误，含 code、message、requestId"
+          }
+        },
+        "security": []
+      }
+    },
+    "/developer/agents/{id}/webhook-secret": {
+      "get": {
+        "operationId": "WebhookSecretsController_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "default": {
+            "description": "错误，含 code、message、requestId"
+          }
+        }
+      },
+      "post": {
+        "operationId": "WebhookSecretsController_rotate",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "成功"
+          },
+          "default": {
+            "description": "错误，含 code、message、requestId"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "expectedVersion"
+                ],
+                "additionalProperties": false
+              }
+            }
           }
         }
       }

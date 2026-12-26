@@ -10,6 +10,8 @@ import { Metrics } from './infra/metrics.js';
 import { AppModule } from './app.module.js';
 import type { Env } from './config/env.js';
 import { resolveRequestId } from './common/request-id.js';
+import { rawBodyMiddleware } from './webhooks/raw-body.middleware.js';
+import { WEBHOOK_MAX_BODY_BYTES } from './webhooks/webhooks.service.js';
 
 export const API_PREFIX = 'api/v1';
 
@@ -21,6 +23,8 @@ export async function createApp(env: Env): Promise<INestApplication> {
   app.useLogger(app.get(Logger));
   app.setGlobalPrefix(API_PREFIX);
   app.use(app.get(Metrics).observe);
+  // 20 签名回调按原始字节验签：在 Nest 的 json 解析器（init 时注册）之前读取请求体
+  app.use(`/${API_PREFIX}/webhooks`, rawBodyMiddleware(WEBHOOK_MAX_BODY_BYTES));
   app.use(cookieParser());
   app.enableShutdownHooks();
   // 默认不信任代理头；部署在反向代理后通过 TRUST_PROXY 显式配置层数

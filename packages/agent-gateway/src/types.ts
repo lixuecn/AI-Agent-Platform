@@ -11,6 +11,8 @@ export interface GatewayTarget {
   executionMode: 'sync' | 'async';
   executeUrl: string;
   statusUrlTemplate: string | null;
+  /** 20：注册的取消地址模板（未声明时不支持远程取消） */
+  cancelUrlTemplate?: string | null;
   inputSchema: unknown;
   outputSchema: unknown;
   allowedArtifactTypes: readonly string[];
@@ -52,7 +54,9 @@ export type FailureCode =
   | 'AGENT_OUTPUT_INVALID'
   | 'AGENT_TASK_FAILED'
   | 'AGENT_TASK_CANCELLED'
-  | 'INVOCATION_ABORTED';
+  | 'INVOCATION_ABORTED'
+  /** 20：终态回调与状态查询结果不一致（转人工核对） */
+  | 'WEBHOOK_CONFLICT';
 
 /** 服务方返回的错误：仅作参考，消息已截断与脱敏。 */
 export interface AgentReportedError {
@@ -102,6 +106,13 @@ export interface InvocationRunning {
 }
 
 export type InvocationOutcome = InvocationSucceeded | InvocationAccepted | InvocationFailure;
+
+/** 20：取消请求已被服务方接收（取消只是请求，终态仍以状态查询确认） */
+export interface CancelRequested {
+  kind: 'requested';
+  httpStatus: number;
+}
+export type CancelOutcome = CancelRequested | InvocationFailure;
 export type StatusOutcome = InvocationSucceeded | InvocationRunning | InvocationFailure;
 
 export interface InvokeParams {

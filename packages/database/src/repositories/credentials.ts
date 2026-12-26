@@ -88,6 +88,60 @@ export function createEnvKeyWrapper(masterKeyBase64: string, keyVersion = 1): Ke
   };
 }
 
+/** 信封加密后的密文各部分（20 回调密钥与服务凭据共用同一主密钥与算法）。 */
+export interface SealedSecret {
+  ciphertext: Uint8Array<ArrayBuffer>;
+  iv: Uint8Array<ArrayBuffer>;
+  authTag: Uint8Array<ArrayBuffer>;
+  wrappedKey: Uint8Array<ArrayBuffer>;
+  keyVersion: number;
+}
+
+/** 用随机数据密钥加密明文，数据密钥由主密钥包装；aad 绑定密文所属的行。 */
+export function sealSecret(wrapper: KeyWrapper, plaintext: string, aad: Buffer): SealedSecret {
+  const dataKey = randomBytes(KEY_BYTES);
+  try {
+    const sealed = seal(dataKey, Buffer.from(plaintext, 'utf8'), aad);
+    return {
+      ciphertext: new Uint8Array(sealed.ciphertext),
+      iv: new Uint8Array(sealed.iv),
+      authTag: new Uint8Array(sealed.authTag),
+      wrappedKey: new Uint8Array(wrapper.wrap(dataKey, aad)),
+      keyVersion: wrapper.keyVersion,
+    };
+  } finally {
+    dataKey.fill(0);
+  }
+}
+
+/** sealSecret 的逆操作；返回的 Buffer 用完后由调用方清零。 */
+export function openSecret(
+  wrapper: KeyWrapper,
+  parts: {
+    ciphertext: Uint8Array;
+    iv: Uint8Array;
+    authTag: Uint8Array;
+    wrappedKey: Uint8Array;
+    keyVersion: number;
+  },
+  aad: Buffer,
+): Buffer {
+  const dataKey = wrapper.unwrap(Buffer.from(parts.wrappedKey), aad, parts.keyVersion);
+  try {
+    return open(
+      dataKey,
+      {
+        iv: Buffer.from(parts.iv),
+        ciphertext: Buffer.from(parts.ciphertext),
+        authTag: Buffer.from(parts.authTag),
+      },
+      aad,
+    );
+  } finally {
+    dataKey.fill(0);
+  }
+}
+
 const aadFor = (credentialId: string, version: number, host: string) =>
   Buffer.from(`agent-credential:${credentialId}:${version}:${host}`);
 

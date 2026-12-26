@@ -14,6 +14,11 @@ export interface BulkOptions {
   /** 第 i 个服务的发布时间 */
   publishedAt?: (i: number) => Date;
   name?: (i: number) => string;
+  /** 20：版本快照的附加字段（如 streamingAllowed）、执行模式与状态/取消地址 */
+  snapshot?: Record<string, unknown>;
+  executionMode?: 'sync' | 'async';
+  statusUrlTemplate?: string;
+  cancelUrlTemplate?: string;
 }
 
 /** 直接写库批量生成已发布的公开服务（与 07 数据库夹具一致），用于分页与扫描上限测试。 */
@@ -61,9 +66,15 @@ export async function insertPublished(
       data: {
         agentId: agent.id,
         version: 1,
-        snapshot: { name, description: name, category: 'writing', tags: [] },
+        snapshot: {
+          name,
+          description: name,
+          category: 'writing',
+          tags: [],
+          ...(o.snapshot ?? {}),
+        } as Prisma.InputJsonValue,
         protocolVersion: 'marketplace-http-v1',
-        executionMode: 'sync',
+        executionMode: o.executionMode ?? 'sync',
         visibility: 'PUBLIC',
         priceMode: credits > 0 ? 'fixed' : 'free',
         priceCredits: credits,
@@ -76,6 +87,8 @@ export async function insertPublished(
             agentId: agent.id,
             executeUrl: `https://${host}/agents/x/tasks`,
             healthUrl: `https://${host}/health`,
+            ...(o.statusUrlTemplate ? { statusUrlTemplate: o.statusUrlTemplate } : {}),
+            ...(o.cancelUrlTemplate ? { cancelUrlTemplate: o.cancelUrlTemplate } : {}),
             host,
           },
         },

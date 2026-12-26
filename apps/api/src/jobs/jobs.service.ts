@@ -840,6 +840,8 @@ export class JobsService {
               ? '已停止后续调度；服务方可能仍在执行，结果核对完成后取消'
               : '已停止后续调度，等待进行中的请求结束',
         });
+        // 20：已受理且服务方注册了取消地址的调用，向服务方发出取消请求（终态仍以查询确认）
+        await runs.requestRemoteCancel(tx, run.id);
         return 'CANCEL_REQUESTED';
       case 'CANCEL_REQUESTED':
         return run.status;

@@ -13,6 +13,8 @@ import type {
   OwnershipView,
   RunAgentTestInput,
   VerificationMethod,
+  WebhookSecretCreated,
+  WebhookSecretView,
 } from '@agent-studio/contracts';
 import { ApiError, api } from '../../lib/api-client';
 import { useSession } from '../auth/session';
@@ -179,6 +181,38 @@ export function useSaveCredential(id: string) {
           void qc.invalidateQueries({ queryKey: [...REGISTRY_KEY, scope, 'agent', id] });
         }
         throw err;
+      }
+    },
+    [qc, scope, id],
+  );
+}
+
+/** 20 回调签名密钥：只返回掩码与回调地址。 */
+export function useWebhookSecret(id: string) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...REGISTRY_KEY, scope, 'webhook-secret', id],
+    queryFn: () => api.get<WebhookSecretView>(`/developer/agents/${id}/webhook-secret`),
+    enabled: !!scope,
+  });
+}
+
+/**
+ * 生成或轮换回调密钥。与凭据写入相同，不用 useMutation：响应里的明文不进入 mutation 缓存，
+ * 只交给调用方展示一次。携带当前版本，双击或旧页面不会连续轮换（409 时刷新）。
+ */
+export function useRotateWebhookSecret(id: string) {
+  const qc = useQueryClient();
+  const scope = useScope();
+  return useCallback(
+    async (expectedVersion: number): Promise<WebhookSecretCreated> => {
+      const key = [...REGISTRY_KEY, scope, 'webhook-secret', id];
+      try {
+        return await api.post<WebhookSecretCreated>(`/developer/agents/${id}/webhook-secret`, {
+          expectedVersion,
+        });
+      } finally {
+        void qc.invalidateQueries({ queryKey: key });
       }
     },
     [qc, scope, id],

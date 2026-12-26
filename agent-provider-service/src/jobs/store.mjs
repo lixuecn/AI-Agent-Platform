@@ -23,7 +23,7 @@ export function openStore(dataDir) {
       input_digest     TEXT NOT NULL,
       input_json       TEXT,
       timeout_seconds  INTEGER NOT NULL,
-      status           TEXT NOT NULL CHECK (status IN ('ACCEPTED','RUNNING','SUCCEEDED','FAILED')),
+      status           TEXT NOT NULL CHECK (status IN ('ACCEPTED','RUNNING','SUCCEEDED','FAILED','CANCELLED')),
       attempt          INTEGER NOT NULL DEFAULT 1,
       paid             INTEGER NOT NULL DEFAULT 0,
       http_status      INTEGER,
@@ -48,6 +48,25 @@ export function openStore(dataDir) {
     db.exec('ALTER TABLE invocations ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('paid'))
     db.exec('ALTER TABLE invocations ADD COLUMN paid INTEGER NOT NULL DEFAULT 0');
+  // 早期版本的状态约束不含 CANCELLED（平台 20 远程取消）：SQLite 不能修改 CHECK，按原列重建表
+  const ddl = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'invocations'")
+    .get().sql;
+  if (!ddl.includes("'CANCELLED'")) {
+    db.exec('BEGIN');
+    try {
+      db.exec(`ALTER TABLE invocations RENAME TO invocations_old;
+        ${ddl.replace("'FAILED')", "'FAILED','CANCELLED')")};
+        INSERT INTO invocations SELECT * FROM invocations_old;
+        DROP TABLE invocations_old;
+        CREATE INDEX IF NOT EXISTS invocations_status ON invocations (status);
+        CREATE INDEX IF NOT EXISTS invocations_updated ON invocations (updated_at);`);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
 
   const ACTIVE = "status IN ('ACCEPTED','RUNNING')";
   const q = {
@@ -72,14 +91,16 @@ export function openStore(dataDir) {
     fail: db.prepare(`UPDATE invocations SET status = 'FAILED', http_status = ?, error_json = ?,
       input_json = CASE WHEN ? THEN input_json ELSE NULL END, updated_at = ?
       WHERE invocation_id = ? AND attempt = ? AND ${ACTIVE}`),
+    cancel: db.prepare(`UPDATE invocations SET status = 'CANCELLED', error_json = ?, input_json = NULL,
+      updated_at = ? WHERE invocation_id = ? AND ${ACTIVE}`),
     pending: db.prepare(
       `SELECT * FROM invocations WHERE ${ACTIVE} AND capability = ? ORDER BY created_at`,
     ),
     expired: db.prepare(
-      "SELECT artifact_file FROM invocations WHERE status IN ('SUCCEEDED','FAILED') AND updated_at < ?",
+      "SELECT artifact_file FROM invocations WHERE status IN ('SUCCEEDED','FAILED','CANCELLED') AND updated_at < ?",
     ),
     purge: db.prepare(
-      "DELETE FROM invocations WHERE status IN ('SUCCEEDED','FAILED') AND updated_at < ?",
+      "DELETE FROM invocations WHERE status IN ('SUCCEEDED','FAILED','CANCELLED') AND updated_at < ?",
     ),
   };
 
@@ -152,6 +173,11 @@ export function openStore(dataDir) {
           attempt,
         ).changes === 1
       );
+    },
+    /** 按请求取消执行中的任务（平台 20 远程取消）；已终态的不变，返回是否实际取消。 */
+    cancel(invocationId) {
+      const error = { code: 'CANCELLED', message: '任务已按请求取消', retryable: false };
+      return q.cancel.run(JSON.stringify(error), now(), invocationId).changes === 1;
     },
     pending: (capability) => q.pending.all(capability),
     /** 删除终态且最后更新早于 cutoff 的记录（执行中的不删），返回其产物文件名以便清理。 */

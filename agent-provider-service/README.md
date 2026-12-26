@@ -2,13 +2,14 @@
 
 一个可独立部署的外部 Agent 服务示例。同一进程提供三种能力：
 
-| 能力     | 接口                            | 模式                                                              |
-| -------- | ------------------------------- | ----------------------------------------------------------------- |
-| 文案生成 | `POST /agents/copywriter/tasks` | 同步，返回 200                                                    |
-| 图片生成 | `POST /agents/image/tasks`      | 异步，返回 202；用 `GET /agents/image/tasks/:externalTaskId` 查询 |
-| 代码生成 | `POST /agents/code/tasks`       | 同步，返回 200（只生成代码，服务不执行）                          |
-| 兼容演示 | `POST /api/copywriter`          | `legacy-messages` 格式：`{messages}` → `{text}`                   |
-| 健康检查 | `GET /health`                   | 无需认证                                                          |
+| 能力     | 接口                                              | 模式                                                              |
+| -------- | ------------------------------------------------- | ----------------------------------------------------------------- |
+| 文案生成 | `POST /agents/copywriter/tasks`                   | 同步，返回 200                                                    |
+| 图片生成 | `POST /agents/image/tasks`                        | 异步，返回 202；用 `GET /agents/image/tasks/:externalTaskId` 查询 |
+| 取消图片 | `POST /agents/image/tasks/:externalTaskId/cancel` | 取消执行中的图片任务（平台远程取消）                              |
+| 代码生成 | `POST /agents/code/tasks`                         | 同步，返回 200（只生成代码，服务不执行）                          |
+| 兼容演示 | `POST /api/copywriter`                            | `legacy-messages` 格式：`{messages}` → `{text}`                   |
+| 健康检查 | `GET /health`                                     | 无需认证                                                          |
 
 协议说明见平台 PRD §8。机器可读的 JSON Schema 在平台仓库 `packages/contracts/schemas/agent-protocol/`。
 
@@ -96,6 +97,17 @@ live 模式使用 OpenAI 兼容接口：文本走 `/chat/completions`，图片�
 | 502  | `MODEL_REJECTED` / `MODEL_AUTH_FAILED` | `false`     |
 | 503  | `MODEL_UNAVAILABLE` / `MODEL_TIMEOUT`  | `true`      |
 
+## 取消与签名回调（可选）
+
+- **取消**：`POST /agents/image/tasks/:externalTaskId/cancel`（需要 Bearer）。执行中的任务改为 `CANCELLED` 并中止生成；已完成的任务保持原状态。两种情况都返回当前状态，平台随后再查询确认。同步能力返回 409 `NOT_CANCELLABLE`。
+- **签名回调**：配置 `PLATFORM_WEBHOOK_URL`（平台开发者中心显示的回调地址）和 `PLATFORM_WEBHOOK_SECRET`（在开发者中心生成，只显示一次）后，图片任务开始执行、成功、失败、取消时，服务会向平台推送签名事件：
+  - 请求头 `X-Event-Id`、`X-Timestamp`（UTC 秒）、`X-Signature: v1=<hex>`，签名为 `HMAC-SHA256(密钥, 时间戳 + "." + 事件 ID + "." + 原始请求体)`。
+  - 事件 ID 由任务和阶段确定，重投沿用同一 ID；序号按阶段递增。
+  - 平台返回 409、429、5xx 或网络失败时，按 1 / 3 / 9 秒退避最多重投 3 次，之后放弃；其他 4xx 不重投。重投状态不持久化，平台会用状态查询兜底。
+  - `PLATFORM_WEBHOOK_DELTAS=true` 时额外推送进度片段（`invocation.delta`）。平台只有在 Agent 版本声明“允许展示流式片段”后，才会把片段展示给用户。
+  - 同步能力不推送回调。
+- 不配置以上两项时，服务行为与之前完全一致，平台照常轮询。
+
 ## 注册到平台
 
 1. 部署到你自己的服务器，并配置 HTTPS 域名（例如 `https://agent.example.com`）。
@@ -110,7 +122,7 @@ live 模式使用 OpenAI 兼容接口：文本走 `/chat/completions`，图片�
 3. 在平台开发者中心注册 Agent，填写以下信息：
    - **Endpoint**：
      - 文案：执行地址 `https://agent.example.com/agents/copywriter/tasks`，执行模式 `sync`。
-     - 图片：执行地址 `https://agent.example.com/agents/image/tasks`，执行模式 `async`，状态地址模板 `https://agent.example.com/agents/image/tasks/{externalTaskId}`。
+     - 图片：执行地址 `https://agent.example.com/agents/image/tasks`，执行模式 `async`，状态地址模板 `https://agent.example.com/agents/image/tasks/{externalTaskId}`，取消地址模板（可选）`https://agent.example.com/agents/image/tasks/{externalTaskId}/cancel`。
      - 代码：执行地址 `https://agent.example.com/agents/code/tasks`，执行模式 `sync`。
      - 三种能力共用健康检查地址 `https://agent.example.com/health`。
    - **凭据**：认证方式选 Bearer，通过平台凭据流程提交 `AGENT_SERVICE_TOKEN`。

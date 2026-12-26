@@ -33,6 +33,7 @@ import { RegistryModule } from './registry/registry.module.js';
 import { ToolsModule } from './tools/tools.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { UsersModule } from './users/users.module.js';
+import { WebhooksModule } from './webhooks/webhooks.module.js';
 
 @Module({})
 export class AppModule implements NestModule {
@@ -63,6 +64,7 @@ export class AppModule implements NestModule {
         DashboardModule,
         AdminModule,
         ToolsModule,
+        WebhooksModule,
         HealthModule,
         ...(env.NODE_ENV === 'production' ? [] : [DevModule]),
       ],

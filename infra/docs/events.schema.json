@@ -43,7 +43,10 @@
             "job.rejected",
             "job.closed",
             "job.redo",
-            "invocation.reconciled"
+            "invocation.reconciled",
+            "invocation.cancel_sent",
+            "message.delta",
+            "message.delta_truncated"
           ]
         },
         "jobId": {
@@ -115,6 +118,10 @@
               "type": "string",
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 8192
             }
           },
           "additionalProperties": false

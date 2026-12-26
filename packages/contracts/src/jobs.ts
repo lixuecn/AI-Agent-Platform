@@ -423,6 +423,10 @@ export const RUN_EVENT_TYPES = [
   'job.redo',
   // 18：人工核对结果不明的调用（判定失败生效、查到成功结果生效、核对未生效）
   'invocation.reconciled',
+  // 20：已向服务方发出取消请求；服务方推送的流式片段（合并后）与超出上限的提示
+  'invocation.cancel_sent',
+  'message.delta',
+  'message.delta_truncated',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -443,6 +447,8 @@ export const runEventPayloadSchema = z
     /** 16：结算时释放的积分、重做创建的新 Run */
     releasedCredits: z.number().int().optional(),
     runId: z.string().uuid().optional(),
+    /** 20：合并后的流式片段文本（服务方声明允许流式，单事件 ≤ 4 KB） */
+    text: z.string().max(8192).optional(),
   })
   .strict();
 export type RunEventPayload = z.infer<typeof runEventPayloadSchema>;
@@ -470,6 +476,13 @@ export type ReconcileJobData = { kind: 'reconcile'; reconciliationId: string };
 /** 09：接口测试的后台端到端查询（与状态查询同一队列；载荷只含测试记录 ID 与序号） */
 export type AgentTestStatusJobData = { kind: 'agent-test'; recordId: string; pollNo: number };
 
+/** 20：处理一条回调 Inbox 事件（载荷只含 Inbox 行 ID） */
+export type WebhookJobData = { kind: 'webhook'; webhookEventId: string };
+/** 20：合并刷写某次调用的流式片段 */
+export type DeltaFlushJobData = { kind: 'delta-flush'; invocationId: string };
+/** 20：向服务方发出取消请求（attemptNo 从 1 开始，暂时失败最多 3 次） */
+export type RemoteCancelJobData = { kind: 'cancel'; invocationId: string; attemptNo: number };
+
 export const OUTBOX_TOPICS = [
   'agent-dispatch',
   'agent-status',
@@ -478,6 +491,8 @@ export const OUTBOX_TOPICS = [
   'workflow-control',
   'invocation-reconcile',
   'agent-test-status',
+  'agent-webhook',
+  'agent-cancel',
 ] as const;
 export type OutboxTopic = (typeof OUTBOX_TOPICS)[number];
 

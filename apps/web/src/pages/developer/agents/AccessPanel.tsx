@@ -7,6 +7,7 @@ import {
   Descriptions,
   Flex,
   Input,
+  Modal,
   Popconfirm,
   Radio,
   Tag,
@@ -22,6 +23,7 @@ import {
   putCredentialSchema,
   VERIFICATION_METHOD_LABELS,
   type VerificationMethod,
+  WEBHOOK_SECRET_GRACE_HOURS,
 } from '@agent-studio/contracts';
 import { ErrorState, Loading } from '../../../components/state';
 import { errorMessage } from '../../../features/auth/form';
@@ -32,7 +34,9 @@ import {
   useCredential,
   useOwnership,
   useRevokeCredential,
+  useRotateWebhookSecret,
   useSaveCredential,
+  useWebhookSecret,
 } from '../../../features/registry/api';
 
 const fmt = (t: string | null) => (t ? new Date(t).toLocaleString('zh-CN') : '—');
@@ -320,13 +324,109 @@ function CredentialCard({ agent, editable }: { agent: AgentDetailView; editable:
   );
 }
 
-/** 接入（08）：域名归属验证与服务凭据。 */
+/**
+ * 回调签名密钥（20 REQ-001）：服务方用它对推送到平台的回调签名。与服务凭据、模型 Key 无关。
+ * 明文只在生成后的弹窗中显示一次，关闭即从页面清除；轮换后旧密钥保留 24 小时宽限期。
+ */
+function WebhookCard({ agent, editable }: { agent: AgentDetailView; editable: boolean }) {
+  const { message } = App.useApp();
+  const view = useWebhookSecret(agent.id);
+  const rotate = useRotateWebhookSecret(agent.id);
+  const [busy, setBusy] = useState(false);
+  const [plain, setPlain] = useState<string | null>(null);
+
+  if (view.isLoading) return <Loading />;
+  if (!view.data) return <ErrorState error={view.error} onRetry={() => void view.refetch()} />;
+  const w = view.data;
+
+  const generate = async () => {
+    setBusy(true);
+    try {
+      const created = await rotate(w.version);
+      setPlain(created.secret);
+    } catch (err) {
+      message.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card className="soft-card" title="回调签名密钥（可选）">
+      <Flex vertical gap={16}>
+        <Typography.Text type="secondary">
+          异步服务可以把任务状态主动推送到下面的回调地址，平台收到终态后会立即查询确认，比单纯轮询更及时。
+          请求需用此密钥签名：X-Signature = v1= + HMAC-SHA256(密钥, 时间戳 + "." + 事件 ID + "."
+          + 原始请求体)。它与服务凭据、模型 Key 不同，不配置时平台照常轮询。
+        </Typography.Text>
+        <Descriptions size="small" column={1}>
+          <Descriptions.Item label="回调地址">
+            <Typography.Text code copyable data-testid="webhook-url">
+              {w.webhookUrl}
+            </Typography.Text>
+          </Descriptions.Item>
+          <Descriptions.Item label="当前密钥">
+            {w.current ? (
+              <Typography.Text code data-testid="webhook-mask">
+                ••••{w.current.maskedTail}（第 {w.current.version} 版，{fmt(w.current.createdAt)}）
+              </Typography.Text>
+            ) : (
+              <Tag data-testid="webhook-none">未生成</Tag>
+            )}
+          </Descriptions.Item>
+          {w.previous && (
+            <Descriptions.Item label="旧密钥">
+              <span data-testid="webhook-previous">
+                ••••{w.previous.maskedTail}，{fmt(w.previous.validUntil)} 前仍可验签
+              </span>
+            </Descriptions.Item>
+          )}
+        </Descriptions>
+        {editable &&
+          (w.current ? (
+            <Popconfirm
+              title={`轮换后旧密钥在 ${WEBHOOK_SECRET_GRACE_HOURS} 小时内仍可使用，之后失效${w.previous ? '；宽限期内的更早密钥会立即失效' : ''}。确定轮换？`}
+              onConfirm={() => void generate()}
+            >
+              <Button loading={busy}>轮换密钥</Button>
+            </Popconfirm>
+          ) : (
+            <Button type="primary" loading={busy} onClick={() => void generate()}>
+              生成密钥
+            </Button>
+          ))}
+      </Flex>
+      {/* 关闭即卸载：antd 弹窗在关闭动画期间会保留旧内容，明文不能多留在页面上 */}
+      {plain !== null && (
+        <Modal
+          open
+          title="回调签名密钥"
+          onCancel={() => setPlain(null)}
+          onOk={() => setPlain(null)}
+          okText="我已保存"
+          cancelButtonProps={{ style: { display: 'none' } }}
+          maskClosable={false}
+        >
+          <Flex vertical gap={12}>
+            <Alert type="warning" showIcon message="密钥只显示这一次，请立即复制到服务端配置中。" />
+            <Typography.Text code copyable data-testid="webhook-secret-plain">
+              {plain}
+            </Typography.Text>
+          </Flex>
+        </Modal>
+      )}
+    </Card>
+  );
+}
+
+/** 接入（08、20）：域名归属验证、服务凭据与回调签名密钥。 */
 export function AccessPanel({ agent }: { agent: AgentDetailView }) {
   const editable = agent.status !== 'DISABLED';
   return (
     <Flex vertical gap={16}>
       <OwnershipCard agent={agent} editable={editable} />
       <CredentialCard agent={agent} editable={editable} />
+      <WebhookCard agent={agent} editable={editable} />
     </Flex>
   );
 }

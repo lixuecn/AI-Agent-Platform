@@ -49,8 +49,24 @@ describe('loadEnv', () => {
         MAIL_TRANSPORT: 'smtp',
         SMTP_URL: 'smtp://u:p@mail.example.com:587',
         CREDENTIALS_MASTER_KEY: randomBytes(32).toString('base64'),
+        PUBLIC_API_BASE_URL: 'https://platform.example.com/api/v1',
       }),
     ).not.toThrow();
+  });
+
+  it('20: production requires an https PUBLIC_API_BASE_URL (webhook address shown to providers)', () => {
+    const prod = {
+      ...valid,
+      NODE_ENV: 'production',
+      MAIL_TRANSPORT: 'smtp',
+      SMTP_URL: 'smtp://u:p@mail.example.com:587',
+      CREDENTIALS_MASTER_KEY: randomBytes(32).toString('base64'),
+    };
+    expect(() => loadEnv(prod)).toThrow(/PUBLIC_API_BASE_URL/);
+    expect(() => loadEnv({ ...prod, PUBLIC_API_BASE_URL: 'http://p.example.com/api/v1' })).toThrow(
+      /PUBLIC_API_BASE_URL/,
+    );
+    expect(loadEnv(valid).PUBLIC_API_BASE_URL).toBe('http://localhost:3000/api/v1');
   });
 
   it('08: production requires a valid CREDENTIALS_MASTER_KEY and forbids the verification stub', () => {
@@ -59,6 +75,7 @@ describe('loadEnv', () => {
       NODE_ENV: 'production',
       MAIL_TRANSPORT: 'smtp',
       SMTP_URL: 'smtp://u:p@mail.example.com:587',
+      PUBLIC_API_BASE_URL: 'https://platform.example.com/api/v1',
     };
     expect(() => loadEnv(prod)).toThrow(/CREDENTIALS_MASTER_KEY/);
     const key = randomBytes(32).toString('base64');

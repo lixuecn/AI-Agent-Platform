@@ -387,6 +387,8 @@ model Agent {
   currentVersion AgentVersion?           @relation("AgentCurrentVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
   versions       AgentVersion[]          @relation("AgentVersions")
   credential     AgentCredential?
+  /// 20：回调签名密钥（当前版本 + 轮换宽限期内的旧版本）
+  webhookSecrets AgentWebhookSecret[]
   testRecords    AgentTestRecord[]
   healthState    AgentHealthState?
   healthChecks   AgentHealthCheck[]
@@ -562,6 +564,67 @@ model AgentCredentialVersion {
 
   @@unique([credentialId, version])
   @@map("agent_credential_versions")
+}
+
+/// 20 回调签名密钥（REQ-001）：信封加密（与服务凭据同一主密钥）；明文只在生成响应中出现一次。
+/// valid_until 为空表示当前密钥；轮换后旧密钥保留 24 小时宽限期，期间两把都能验签。
+model AgentWebhookSecret {
+  id          String    @id @default(uuid()) @db.Uuid
+  agentId     String    @map("agent_id") @db.Uuid
+  version     Int
+  ciphertext  Bytes?
+  iv          Bytes?
+  authTag     Bytes?    @map("auth_tag")
+  wrappedKey  Bytes?    @map("wrapped_key")
+  keyVersion  Int       @map("key_version")
+  maskedTail  String    @map("masked_tail")
+  createdById String    @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  validUntil  DateTime? @map("valid_until") @db.Timestamptz(3)
+  /// 宽限期结束或被再次轮换挤出后销毁密文（加密粉碎）
+  destroyedAt DateTime? @map("destroyed_at") @db.Timestamptz(3)
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Restrict)
+
+  @@unique([agentId, version])
+  @@map("agent_webhook_secrets")
+}
+
+enum WebhookEventStatus {
+  /// 已验签入库，待处理
+  RECEIVED
+  /// 已处理（触发确认查询或写入流式事件）
+  PROCESSED
+  /// 无需处理：调用已终态、序号过期、片段超限等，只作观测
+  IGNORED
+  /// 与查询结果冲突（已转人工核对或继续轮询）
+  CONFLICT
+}
+
+/// 20 回调 Inbox（REQ-002、REQ-003；PRD §10 webhook_events）：验签通过后先入库再返回 2xx，(agent_id, event_id) 去重。
+model WebhookEvent {
+  id            String             @id @default(uuid()) @db.Uuid
+  agentId       String             @map("agent_id") @db.Uuid
+  eventId       String             @map("event_id")
+  invocationId  String             @map("invocation_id") @db.Uuid
+  type          String
+  seq           Int
+  payloadDigest String             @map("payload_digest")
+  /// 校验后的事件内容（终态结果只用于冲突比对，不作为结算依据）
+  payload       Json
+  /// 流式片段的文本字节数（未刷写片段累计 2 KB 时立即刷写）
+  deltaBytes    Int                @default(0) @map("delta_bytes")
+  status        WebhookEventStatus @default(RECEIVED)
+  note          String?
+  receivedAt    DateTime           @default(now()) @map("received_at") @db.Timestamptz(3)
+  processedAt   DateTime?          @map("processed_at") @db.Timestamptz(3)
+
+  invocation AgentInvocation @relation(fields: [invocationId, agentId], references: [id, agentId], onDelete: Restrict)
+
+  @@unique([agentId, eventId])
+  @@index([invocationId, status, seq])
+  @@index([receivedAt])
+  @@map("webhook_events")
 }
 
 enum AgentTestMode {
@@ -1014,6 +1077,10 @@ model Run {
   errorCode         String?   @map("error_code")
   errorMessage      String?   @map("error_message")
   cancelRequestedAt DateTime? @map("cancel_requested_at") @db.Timestamptz(3)
+  /// 20：已写入 message.delta 事件的流式文本字节数（单 Run 上限 256 KB）
+  deltaBytes        Int       @default(0) @map("delta_bytes")
+  /// 20：已写过一次“流式内容超过上限”提示，之后的片段全部丢弃
+  deltaTruncated    Boolean   @default(false) @map("delta_truncated")
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   startedAt         DateTime? @map("started_at") @db.Timestamptz(3)
   finishedAt        DateTime? @map("finished_at") @db.Timestamptz(3)
@@ -1112,6 +1179,16 @@ model AgentInvocation {
   errorMessage        String?          @map("error_message")
   /// 终态后迟到的结果只记录为观测（REQ-004）
   lateResult          Json?            @map("late_result")
+  /// 20：已写入事件的最大流式片段序号（更早或重复的片段丢弃）
+  deltaSeq            Int?             @map("delta_seq")
+  /// 20：服务方回调声明且尚未被查询收口的终态（SUCCEEDED/FAILED/CANCELLED）；所有状态查询都与之比对（D-01）
+  claimedOutcome      String?          @map("claimed_outcome")
+  /// 20：首个终态声明对应的 Inbox 事件
+  claimEventId        String?          @map("claim_event_id") @db.Uuid
+  /// 20：已认领（发出）的远程取消尝试次数；第 N 次发送前以 N-1 → N 条件更新认领，同序号重复任务不再发送
+  cancelAttempt       Int              @default(0) @map("cancel_attempt")
+  /// 20：最近一次认领远程取消尝试的时刻（恢复器据此判断在途发送是否已丢失）
+  cancelAttemptedAt   DateTime?        @map("cancel_attempted_at") @db.Timestamptz(3)
   createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   sentAt              DateTime?        @map("sent_at") @db.Timestamptz(3)
   finishedAt          DateTime?        @map("finished_at") @db.Timestamptz(3)
@@ -1124,8 +1201,12 @@ model AgentInvocation {
   rewards         DeveloperRewardLedger[]
   /// 18：人工核对记录
   reconciliations InvocationReconciliation[]
+  /// 20：签名回调 Inbox
+  webhookEvents   WebhookEvent[]
 
   @@unique([agentVersionId, externalTaskId])
+  /// 20：回调 Inbox 以 (调用, Agent) 复合外键保证归属一致
+  @@unique([id, agentId])
   @@index([status, updatedAt])
   @@index([agentId, createdAt])
   /// 10 指标回算按水位找出有变化的调用

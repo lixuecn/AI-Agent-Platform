@@ -77,6 +77,8 @@ describe('smoke queue (API → Redis → Worker)', () => {
       SMTP_URL: 'smtp://user:pass@mail.invalid:587',
       // 08：生产必须配置凭据主密钥
       CREDENTIALS_MASTER_KEY: randomBytes(32).toString('base64'),
+      // 20：生产回调地址必须 https
+      PUBLIC_API_BASE_URL: 'https://platform.example.com/api/v1',
     });
     try {
       const res = await request(prodApp.getHttpServer())

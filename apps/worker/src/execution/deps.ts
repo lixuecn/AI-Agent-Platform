@@ -32,7 +32,11 @@ interface VersionRow {
   protocolVersion: string;
   executionMode: string;
   limits: unknown;
-  endpoint: { executeUrl: string; statusUrlTemplate: string | null } | null;
+  endpoint: {
+    executeUrl: string;
+    statusUrlTemplate: string | null;
+    cancelUrlTemplate?: string | null;
+  } | null;
   capabilities: { capabilityId: string; inputSchema: unknown; outputSchema: unknown }[];
 }
 
@@ -50,6 +54,7 @@ export function targetOf(v: VersionRow, capabilityId: string): GatewayTarget {
     executionMode: v.executionMode === 'async' ? 'async' : 'sync',
     executeUrl: v.endpoint.executeUrl,
     statusUrlTemplate: v.endpoint.statusUrlTemplate,
+    cancelUrlTemplate: v.endpoint.cancelUrlTemplate ?? null,
     inputSchema: cap?.inputSchema ?? {},
     outputSchema: cap?.outputSchema ?? {},
     allowedArtifactTypes: Array.isArray(types) ? (types as string[]) : ['text'],

@@ -611,6 +611,8 @@ function draftFields(allowInsecure: boolean, asyncTimeoutMax: number) {
     autoAccept: z.literal(true, 'P0 固定为自动接单'),
     visibility: z.enum(AGENT_VISIBILITIES, '请选择可见性'),
     idempotencySupported: z.boolean(),
+    /** 20：允许把服务方推送的流式片段展示给任务所有者（仅异步；随版本冻结并经审核） */
+    streamingAllowed: z.boolean().optional(),
     dataPolicy: z.enum(DATA_POLICIES, '请选择数据声明'),
     dataPolicyNote: chars(0, 500, '数据说明').optional(),
     allowedArtifactTypes: z
@@ -634,6 +636,8 @@ function crossFieldRules(d: Partial<AgentDraft>, ctx: z.RefinementCtx, complete:
     issue('statusUrlTemplate', '异步模式必须填写状态查询地址');
   if (d.executionMode === 'sync' && d.statusUrlTemplate)
     issue('statusUrlTemplate', '同步模式不需要状态查询地址');
+  if (d.executionMode === 'sync' && d.streamingAllowed)
+    issue('streamingAllowed', '流式片段只适用于异步模式（通过签名回调推送）');
   if (d.priceMode === 'fixed' && (d.priceCredits === undefined || d.priceCredits < 1)) {
     if (complete || d.priceCredits !== undefined) issue('priceCredits', '固定报价至少 1 积分');
   }

@@ -33,6 +33,29 @@ export interface AgentProtocolSchemaOptions {
 }
 
 const idSchema = z.string().min(1).max(200);
+
+/** 签名回调（20，PRD §8.6）：请求头、签名格式与限制。 */
+export const WEBHOOK_HEADERS = {
+  eventId: 'x-event-id',
+  timestamp: 'x-timestamp',
+  signature: 'x-signature',
+} as const;
+export const WEBHOOK_LIMITS = {
+  /** 时间窗：|平台时间 − X-Timestamp| 不超过 5 分钟 */
+  toleranceSeconds: 300,
+  /** 请求体上限（与调用响应上限一致） */
+  maxBodyBytes: 1024 * 1024,
+  /** 单个流式片段的字符上限 */
+  maxDeltaChars: 8192,
+} as const;
+/** 事件 ID：服务方生成，同一 Agent 内唯一，重复投递沿用同一 ID */
+export const webhookEventIdSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9._:-]+$/);
+/** X-Signature 头：`v1=` + HMAC-SHA256 小写十六进制 */
+export const WEBHOOK_SIGNATURE_PATTERN = /^v1=([0-9a-f]{64})$/;
 const protocolVersionSchema = z.literal(PROTOCOL_VERSION);
 const isoTimeSchema = z.iso.datetime({ offset: true });
 
@@ -132,6 +155,51 @@ export function createAgentProtocolSchemas(opts: AgentProtocolSchemaOptions = {}
 
   const health = z.object({ status: z.literal('ok'), protocolVersion: protocolVersionSchema });
 
+  /**
+   * 签名回调事件（20 REQ-002，PRD §8.6）：服务方 POST 到平台固定回调地址。
+   * 状态事件按状态判别；`invocation.delta` 为流式片段（版本声明 streamingAllowed 时才写入事件）。
+   * 终态事件只触发平台立即查询确认，其中的 output 不作为结算依据（20 D-01）。
+   */
+  const webhookBase = {
+    protocolVersion: protocolVersionSchema.optional(),
+    eventId: webhookEventIdSchema,
+    invocationId: idSchema,
+    externalTaskId: idSchema,
+    sequence: z.number().int().min(0).max(2_147_483_647),
+  };
+  const webhookEvent = z.discriminatedUnion('type', [
+    z.object({
+      ...webhookBase,
+      type: z.literal('invocation.running'),
+      status: z.enum(['ACCEPTED', 'RUNNING']),
+    }),
+    z.object({
+      ...webhookBase,
+      type: z.literal('invocation.succeeded'),
+      status: z.literal('SUCCEEDED'),
+      output,
+      usage: usage.optional(),
+    }),
+    z.object({
+      ...webhookBase,
+      type: z.literal('invocation.failed'),
+      status: z.literal('FAILED'),
+      error,
+    }),
+    z.object({
+      ...webhookBase,
+      type: z.literal('invocation.cancelled'),
+      status: z.literal('CANCELLED'),
+      error: error.optional(),
+    }),
+    z.object({
+      ...webhookBase,
+      type: z.literal('invocation.delta'),
+      status: z.literal('RUNNING'),
+      delta: z.object({ text: z.string().min(1).max(WEBHOOK_LIMITS.maxDeltaChars) }),
+    }),
+  ]);
+
   const legacyMessagesRequest = z.object({
     messages: z
       .array(
@@ -160,6 +228,7 @@ export function createAgentProtocolSchemas(opts: AgentProtocolSchemaOptions = {}
     health,
     legacyMessagesRequest,
     legacyMessagesResponse,
+    webhookEvent,
   };
 }
 
@@ -178,6 +247,7 @@ export const {
   health: healthSchema,
   legacyMessagesRequest: legacyMessagesRequestSchema,
   legacyMessagesResponse: legacyMessagesResponseSchema,
+  webhookEvent: webhookEventSchema,
 } = agentProtocolSchemas;
 
 export type ProtocolArtifact = z.infer<typeof protocolArtifactSchema>;
@@ -191,6 +261,8 @@ export type ProtocolFailure = z.infer<typeof protocolFailureSchema>;
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type LegacyMessagesRequest = z.infer<typeof legacyMessagesRequestSchema>;
 export type LegacyMessagesResponse = z.infer<typeof legacyMessagesResponseSchema>;
+export type WebhookEvent = z.infer<typeof webhookEventSchema>;
+export type WebhookEventType = WebhookEvent['type'];
 
 /** PRD §8 中的示例（地址为占位）。单元测试保证它们都能通过对应 Schema。 */
 export const PROTOCOL_EXAMPLES = {
@@ -257,6 +329,7 @@ export const AGENT_PROTOCOL_JSON_SCHEMAS = {
   'artifact.schema.json': protocolArtifactSchema,
   'legacy-messages-request.schema.json': legacyMessagesRequestSchema,
   'legacy-messages-response.schema.json': legacyMessagesResponseSchema,
+  'webhook-event.schema.json': webhookEventSchema,
 } as const;
 
 /** 生成 JSON Schema（输入视角）。不允许出现非本地 `$ref`。 */

@@ -123,6 +123,31 @@ export async function enqueueOutbox(
   return count === 1;
 }
 
+/**
+ * 20 远程取消（REQ-005、D-08）：Run 已请求取消时，为其中已受理（有 externalTaskId）、版本注册了取消地址的调用
+ * 写入取消任务。业务键按调用唯一，重复调用（用户取消、取消期间刚受理）只投递一次。返回新写入的条数。
+ */
+export async function requestRemoteCancel(tx: Db, runId: string): Promise<number> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT i.id FROM agent_invocations i
+    JOIN node_runs n ON n.id = i.node_run_id
+    JOIN agent_endpoints e ON e.agent_version_id = i.agent_version_id
+    WHERE n.run_id = ${runId}::uuid AND i.status = 'ACCEPTED'
+      AND i.external_task_id IS NOT NULL AND e.cancel_url_template IS NOT NULL`;
+  let n = 0;
+  for (const r of rows)
+    if (
+      await enqueueOutbox(
+        tx,
+        'agent-cancel',
+        { kind: 'cancel', invocationId: r.id, attemptNo: 1 },
+        `cancel:${r.id}:1`,
+      )
+    )
+      n += 1;
+  return n;
+}
+
 // ───────────── Run 终态处理（Worker 与 API 共用） ─────────────
 
 const now = () => new Date();

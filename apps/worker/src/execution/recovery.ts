@@ -1,6 +1,6 @@
 import { isIdempotent } from '@agent-studio/agent-gateway';
 import { JOB_LIMITS } from '@agent-studio/contracts';
-import { reconciliations, runs } from '@agent-studio/database';
+import { reconciliations, runs, webhooks } from '@agent-studio/database';
 import {
   expireStaleLeases,
   LeaseError,
@@ -9,6 +9,7 @@ import {
 import type { ExecDeps } from './deps.js';
 import { targetOf } from './deps.js';
 import { markUncertain, safeExpiryOf, UNKNOWN_HOLD_GRACE_MS } from './finalize.js';
+import { recoverRemoteCancels, recoverWebhooks } from './webhook.js';
 
 export const RECOVERY_TICK_MS = 15_000;
 /** 排期已到却超过这么久没有处理，视为队列任务丢失 */
@@ -28,6 +29,8 @@ export interface RecoveryReport {
   reconciles: number;
   /** 09 长任务支持：补投丢失的接口测试端到端查询 */
   retests: number;
+  /** 20：补投长时间未处理的回调事件与流式片段刷写 */
+  webhooks: number;
   cancelled: number;
   expiredQuotes: number;
   orphans: number;
@@ -55,6 +58,7 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     advanced: 0,
     reconciles: 0,
     retests: 0,
+    webhooks: 0,
     cancelled: 0,
     expiredQuotes: 0,
     orphans: 0,
@@ -282,6 +286,12 @@ export async function recoverOnce(deps: ExecDeps, now = Date.now()): Promise<Rec
     );
     report.retests += 1;
   }
+
+  // 补投长时间未处理的回调事件与流式片段（20）；销毁宽限期已过的旧回调密钥
+  report.webhooks = await recoverWebhooks(db, now, LOST_AFTER_MS);
+  report.webhooks += await recoverRemoteCancels(db, now);
+
+  await webhooks.destroyExpiredWebhookSecrets(db, new Date(now));
 
   // 补投丢失的产物入库（14）：调用已成功、节点仍在处理中，且
   // - 有待处理产物长时间没有进展、当前无人领取（处理者中断或任务丢失），或

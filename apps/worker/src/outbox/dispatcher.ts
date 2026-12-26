@@ -19,6 +19,9 @@ export const TOPIC_QUEUE: Record<OutboxTopic, string> = {
   'invocation-reconcile': QueueName.AGENT_STATUS,
   // 09 长任务支持：接口测试的后台端到端查询
   'agent-test-status': QueueName.AGENT_STATUS,
+  // 20：回调 Inbox 处理（终态确认查询、流式片段刷写）与远程取消，都是对外部调用状态的推进
+  'agent-webhook': QueueName.AGENT_STATUS,
+  'agent-cancel': QueueName.AGENT_STATUS,
 };
 
 /**

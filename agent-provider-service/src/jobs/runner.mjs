@@ -28,7 +28,16 @@ const PAID_LOST = {
  * - 已付费（模型已确认生成）但未保存结果的任务标为不可重试失败，不再重新生成（CR R1）。
  * 所有结果写入都核对 attempt，过期的执行不会覆盖新执行。
  */
-export function createImageRunner({ store, artifacts, adapter, logger, concurrency }) {
+export function createImageRunner({
+  store,
+  artifacts,
+  adapter,
+  logger,
+  concurrency,
+  // 平台 20：状态写入成功后通知（发送签名回调）；进度片段（可选）
+  onTransition = () => {},
+  onProgress = () => {},
+}) {
   const queue = [];
   const running = new Map(); // invocationId → AbortController
   let closed = false;
@@ -68,7 +77,13 @@ export function createImageRunner({ store, artifacts, adapter, logger, concurren
   }
 
   const recordFailure = (invocationId, attempt, error) =>
-    durableWrite(invocationId, () => store.fail(invocationId, attempt, { httpStatus: 200, error }));
+    durableWrite(
+      invocationId,
+      () => store.fail(invocationId, attempt, { httpStatus: 200, error }),
+      (written) => {
+        if (written) onTransition(invocationId);
+      },
+    );
   /** 已付费的中断记为不可重试失败；进程在写入前退出时保留 paid=1，由下次启动处理。 */
   const failPaid = (invocationId, attempt) => recordFailure(invocationId, attempt, PAID_LOST);
 
@@ -78,6 +93,8 @@ export function createImageRunner({ store, artifacts, adapter, logger, concurren
     const { attempt } = row;
     if (row.paid) return await failPaid(invocationId, attempt);
     if (!store.setStatus(invocationId, attempt, 'RUNNING')) return;
+    onTransition(invocationId);
+    onProgress(invocationId, 0, '开始生成图片');
     const input = JSON.parse(row.input_json);
     const ac = new AbortController();
     running.set(invocationId, ac);
@@ -107,6 +124,7 @@ export function createImageRunner({ store, artifacts, adapter, logger, concurren
     try {
       image = await adapter.generateImage({ ...input, signal, onPaid });
       onPaid();
+      onProgress(invocationId, 1, '图片已生成，正在保存');
     } catch (err) {
       if (!(err instanceof ModelError))
         logger.error('image generation failed', { invocationId, ...describeError(err) });
@@ -176,6 +194,7 @@ export function createImageRunner({ store, artifacts, adapter, logger, concurren
       () => store.succeed(invocationId, attempt, result),
       (committed) => {
         if (!committed) artifacts.remove(saved.file);
+        else onTransition(invocationId);
       },
     );
   }
@@ -204,6 +223,12 @@ export function createImageRunner({ store, artifacts, adapter, logger, concurren
       const rows = store.pending(capability);
       for (const r of rows) this.enqueue(r.invocation_id);
       return rows.length;
+    },
+    /** 平台 20 远程取消：移出队列并中止执行中的生成（状态由调用方先写为 CANCELLED）。 */
+    cancel(invocationId) {
+      const i = queue.indexOf(invocationId);
+      if (i >= 0) queue.splice(i, 1);
+      running.get(invocationId)?.abort();
     },
     /** 待补写的数量（测试与观测用）。 */
     pendingWriteCount: () => pendingWrites.size,

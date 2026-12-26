@@ -43,6 +43,7 @@ export function createTaskHandlers({
   adapter,
   runner,
   logger,
+  notifier,
   allowInsecureAttachmentUrls = false,
 }) {
   const inflight = new Map(); // 本进程正在执行的同步调用：invocationId → Promise
@@ -71,7 +72,8 @@ export function createTaskHandlers({
       const usage = row.usage_json ? JSON.parse(row.usage_json) : null;
       return { ...base, output: presentOutput(row), ...(usage ? { usage } : {}) };
     }
-    if (row.status === 'FAILED') return { ...base, error: JSON.parse(row.error_json) };
+    if (row.status === 'FAILED' || row.status === 'CANCELLED')
+      return { ...base, error: JSON.parse(row.error_json) };
     return base;
   }
 
@@ -199,6 +201,27 @@ export function createTaskHandlers({
         throw new HttpError(404, 'TASK_NOT_FOUND', '任务不存在');
       return sendJson(res, 200, statusBody(row));
     },
+
+    /**
+     * POST /agents/:capability/tasks/:externalTaskId/cancel（平台 20 远程取消，PRD §8.1）：
+     * 执行中的异步任务改为 CANCELLED 并中止生成；已终态的保持不变。都返回当前状态（取消是请求，平台再查询确认）。
+     */
+    cancel(res, capability, externalTaskId) {
+      const row = store.getByTask(externalTaskId);
+      if (!row || row.capability !== capability)
+        throw new HttpError(404, 'TASK_NOT_FOUND', '任务不存在');
+      if (CAPABILITIES[capability].mode !== 'async')
+        throw new HttpError(409, 'NOT_CANCELLABLE', '同步任务不支持取消', false);
+      if (store.cancel(row.invocation_id)) {
+        runner.cancel(row.invocation_id);
+        logger.info('task cancelled', { invocationId: row.invocation_id });
+        notifier?.emit(store.get(row.invocation_id), presentOutput);
+      }
+      return sendJson(res, 200, statusBody(store.get(row.invocation_id)));
+    },
+
+    /** 回调用：把存储的 output 转为协议结构 */
+    presentOutput,
 
     /** GET /agents/:capability/tasks?invocationId=：首个受理响应丢失时按 invocationId 核对（REQ-004）。 */
     statusByInvocation(res, capability, invocationId) {

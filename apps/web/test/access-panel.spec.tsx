@@ -21,10 +21,22 @@ function credentialView(host: string) {
   };
 }
 
+function webhookView(o: Record<string, unknown> = {}) {
+  return {
+    webhookUrl: 'https://platform.example.com/api/v1/webhooks/agent/a1',
+    version: 0,
+    current: null,
+    previous: null,
+    ...o,
+  };
+}
+
 function renderPanel(viewHost: string) {
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/credentials'))
       return new Response(JSON.stringify(credentialView(viewHost)), { status: 200 });
+    if (url.endsWith('/webhook-secret'))
+      return new Response(JSON.stringify(webhookView()), { status: 200 });
     return new Response(
       JSON.stringify({
         host: 'a.example.com',
@@ -74,5 +86,75 @@ describe('08 凭据卡片：视图主机与页面主机一致才展示与操作�
     const credentialCalls = () =>
       fetch.mock.calls.filter(([u]) => String(u).endsWith('/credentials')).length;
     await waitFor(() => expect(credentialCalls()).toBeGreaterThan(1));
+  });
+});
+
+describe('20 回调签名密钥卡片', () => {
+  function renderWebhook(view: Record<string, unknown>, created?: Record<string, unknown>) {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/webhook-secret') && init?.method === 'POST')
+        return new Response(JSON.stringify(created), { status: 201 });
+      if (url.endsWith('/webhook-secret'))
+        return new Response(JSON.stringify(webhookView(view)), { status: 200 });
+      if (url.endsWith('/credentials')) return new Response('', { status: 200 });
+      return new Response(
+        JSON.stringify({ host: null, status: 'NONE', challenge: null }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetch);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(SESSION_KEY, USER);
+    const agent = {
+      id: 'a1',
+      status: 'DRAFT',
+      draftRevision: 3,
+      draft: {},
+    } as unknown as AgentDetailView;
+    render(
+      <QueryClientProvider client={qc}>
+        <App>
+          <AccessPanel agent={agent} />
+        </App>
+      </QueryClientProvider>,
+    );
+    return { fetch, qc };
+  }
+
+  it('显示回调地址；生成后明文只在弹窗中出现一次，关闭后从页面清除，且不进入查询缓存', async () => {
+    const secret = 'whsec_PLAINTEXT_only_once_abcdefghijklmnopqrstu';
+    const { fetch, qc } = renderWebhook(
+      {},
+      {
+        ...webhookView({ version: 1 }),
+        current: { version: 1, maskedTail: 'rstu', createdAt: new Date().toISOString() },
+        secret,
+      },
+    );
+    expect(await screen.findByTestId('webhook-url')).toHaveTextContent(
+      'https://platform.example.com/api/v1/webhooks/agent/a1',
+    );
+    expect(screen.getByTestId('webhook-none')).toBeInTheDocument();
+    screen.getByRole('button', { name: /生成密钥/ }).click();
+    expect(await screen.findByTestId('webhook-secret-plain')).toHaveTextContent(secret);
+    const post = fetch.mock.calls.find(([, i]) => (i as RequestInit | undefined)?.method === 'POST');
+    expect(JSON.parse(String((post![1] as RequestInit).body))).toEqual({ expectedVersion: 0 });
+    expect(JSON.stringify(qc.getQueryCache().getAll().map((q) => q.state.data))).not.toContain(
+      secret,
+    );
+    expect(JSON.stringify(qc.getMutationCache().getAll())).not.toContain(secret);
+    screen.getByRole('button', { name: /我已保存/ }).click();
+    await waitFor(() => expect(document.body.innerHTML).not.toContain(secret));
+  });
+
+  it('已有密钥：显示掩码与宽限期内的旧密钥，提供轮换', async () => {
+    renderWebhook({
+      version: 2,
+      current: { version: 2, maskedTail: 'NEW1', createdAt: new Date().toISOString() },
+      previous: { version: 1, maskedTail: 'OLD1', validUntil: new Date().toISOString() },
+    });
+    expect(await screen.findByTestId('webhook-mask')).toHaveTextContent('NEW1');
+    expect(screen.getByTestId('webhook-previous')).toHaveTextContent('OLD1');
+    expect(screen.getByRole('button', { name: /轮换密钥/ })).toBeInTheDocument();
   });
 });

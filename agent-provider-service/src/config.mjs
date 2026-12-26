@@ -98,12 +98,28 @@ export function loadConfig(env = process.env) {
       timeoutMs: int(env.MODEL_TIMEOUT_MS, 90_000, 1000, 600_000, 'MODEL_TIMEOUT_MS'),
     };
   }
+  // 平台签名回调（平台 20）：两项都配置才启用；回调密钥在平台开发者中心生成，只显示一次
+  const hookUrl = env.PLATFORM_WEBHOOK_URL || '';
+  const hookSecret = env.PLATFORM_WEBHOOK_SECRET || '';
+  if (!!hookUrl !== !!hookSecret)
+    throw new ConfigError('PLATFORM_WEBHOOK_URL 与 PLATFORM_WEBHOOK_SECRET 必须同时配置');
+  config.webhook = hookUrl
+    ? {
+        url: httpUrl(hookUrl, 'PLATFORM_WEBHOOK_URL'),
+        secret: hookSecret,
+        deltas: env.PLATFORM_WEBHOOK_DELTAS === 'true',
+      }
+    : null;
+  if (config.webhook && config.webhook.secret.length < 16)
+    throw new ConfigError('PLATFORM_WEBHOOK_SECRET 少于 16 个字符');
   // 生产环境（镜像默认 NODE_ENV=production）：产物下载地址必须是外部 https 源，禁止接受 http 附件（19 CR B-S02）
   if (production) {
     if (!config.publicBaseUrl || !config.publicBaseUrl.startsWith('https://'))
       throw new ConfigError('生产环境必须配置 https 的 PUBLIC_BASE_URL（服务方的外部访问地址）');
     if (config.allowInsecureAttachmentUrls)
       throw new ConfigError('生产环境不能启用 ALLOW_INSECURE_ATTACHMENT_URLS');
+    if (config.webhook && !config.webhook.url.startsWith('https://'))
+      throw new ConfigError('生产环境的 PLATFORM_WEBHOOK_URL 必须使用 https');
   }
   return config;
 }

@@ -50,6 +50,7 @@ export const DRAFT_SECTIONS = [
       'healthUrl',
       'statusUrlTemplate',
       'cancelUrlTemplate',
+      'streamingAllowed',
     ],
   },
   { key: 'schema', title: 'Schema', fields: ['inputSchema', 'outputSchema'] },
@@ -123,6 +124,8 @@ export function toDraft(values: DraftFormValues, forUpdate: boolean): Record<str
   if (values.executionMode === 'sync') {
     out.statusUrlTemplate = forUpdate ? null : undefined;
     out.cancelUrlTemplate = forUpdate ? null : undefined;
+    // 流式片段只适用于异步（20）
+    if (out.streamingAllowed) out.streamingAllowed = false;
   }
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
 }
@@ -320,6 +323,15 @@ export function AgentDraftForm({
             hidden={mode !== 'async'}
           >
             <Input placeholder="https://agent.example.com/agents/image/tasks/{externalTaskId}/cancel" />
+          </Form.Item>
+          <Form.Item
+            name="streamingAllowed"
+            label="允许展示流式片段"
+            extra="开启后，通过签名回调推送的 invocation.delta 片段会合并后实时展示给任务发布者（仅供预览，最终结果以完成后的输出为准）"
+            valuePropName="checked"
+            hidden={mode !== 'async'}
+          >
+            <Switch />
           </Form.Item>
           <Typography.Text type="secondary">
             认证方式：Bearer Token（凭据在域名验证后配置，见接入文档）

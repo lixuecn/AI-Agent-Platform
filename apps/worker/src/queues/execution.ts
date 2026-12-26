@@ -5,6 +5,9 @@ import type { Logger } from 'pino';
 import {
   type AgentTestStatusJobData,
   type ArtifactIngestJobData,
+  type DeltaFlushJobData,
+  type RemoteCancelJobData,
+  type WebhookJobData,
   type DispatchJobData,
   QueueName,
   type ReconcileJobData,
@@ -20,6 +23,8 @@ import type { ExecDeps } from '../execution/deps.js';
 import { RECOVERY_TICK_MS, recoverOnce } from '../execution/recovery.js';
 import { applyReconcile } from '../execution/reconcile.js';
 import { pollInvocation } from '../execution/status.js';
+import { cancelRemote } from '../execution/cancel.js';
+import { flushDeltas, processWebhookEvent } from '../execution/webhook.js';
 import { startOutboxLoop } from '../outbox/dispatcher.js';
 
 export const RECOVERY_SCHEDULER = 'job-recovery-tick';
@@ -101,9 +106,35 @@ export async function startExecution(
     closers.push({ name: 'agent-dispatch-worker', close: () => w.close() });
   }
   if (o.statusConcurrency > 0) {
-    const w = new Worker<StatusJobData | ReconcileJobData | AgentTestStatusJobData>(
+    const w = new Worker<
+      | StatusJobData
+      | ReconcileJobData
+      | AgentTestStatusJobData
+      | WebhookJobData
+      | DeltaFlushJobData
+      | RemoteCancelJobData
+    >(
       QueueName.AGENT_STATUS,
       async (job) => {
+        // 20：回调 Inbox（终态以立即查询确认）、流式片段刷写、远程取消
+        if (job.data.kind === 'webhook') {
+          const r = await processWebhookEvent(deps, job.data.webhookEventId);
+          logger.info({ webhookEventId: job.data.webhookEventId, ...r }, 'webhook processed');
+          if (r.result !== 'skipped') await notifyRuns([r.runId]);
+          return;
+        }
+        if (job.data.kind === 'delta-flush') {
+          const r = await flushDeltas(deps, job.data.invocationId);
+          logger.debug({ invocationId: job.data.invocationId, ...r }, 'deltas flushed');
+          if (r.result === 'flushed') await notifyRuns([r.runId]);
+          return;
+        }
+        if (job.data.kind === 'cancel') {
+          const r = await cancelRemote(deps, job.data.invocationId, job.data.attemptNo);
+          logger.info({ invocationId: job.data.invocationId, ...r }, 'remote cancel processed');
+          if (r.result !== 'skipped') await notifyRuns([r.runId]);
+          return;
+        }
         // 09 长任务支持：接口测试的后台端到端查询（不涉及 Run，无需通知）
         if (job.data.kind === 'agent-test') {
           const { recordId, pollNo } = job.data;

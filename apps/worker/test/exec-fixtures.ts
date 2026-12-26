@@ -159,6 +159,9 @@ export interface AgentOpts {
   capabilities?: string[];
   /** 按能力覆盖输入格式 */
   inputSchemas?: Record<string, Record<string, unknown>>;
+  /** 20：注册取消地址（异步）、声明允许流式片段 */
+  cancel?: boolean;
+  streaming?: boolean;
 }
 
 /** 已发布的外部 Agent：Endpoint 指向桩服务，凭据加密保存并授权给 127.0.0.1。 */
@@ -203,6 +206,7 @@ export async function publishAgent(db: PrismaClient, base: string, o: AgentOpts 
         idempotencySupported: o.idempotent ?? true,
         allowedArtifactTypes: ['text', 'image'],
         timeoutSeconds,
+        ...(o.streaming ? { streamingAllowed: true } : {}),
       },
       protocolVersion: 'marketplace-http-v1',
       executionMode: mode,
@@ -218,6 +222,7 @@ export async function publishAgent(db: PrismaClient, base: string, o: AgentOpts 
           executeUrl: `${base}/agents/x/tasks`,
           healthUrl: `${base}/health`,
           statusUrlTemplate: mode === 'async' ? `${base}/agents/x/tasks/{externalTaskId}` : null,
+          cancelUrlTemplate: o.cancel ? `${base}/agents/x/tasks/{externalTaskId}/cancel` : null,
           host: new URL(base).host,
         },
       },

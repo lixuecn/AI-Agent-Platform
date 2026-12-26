@@ -1,11 +1,12 @@
 import { PROTOCOL_VERSION } from '@agent-studio/contracts';
 import { failure, type ClassifyContext } from './classify';
 import { executeLegacy } from './adapters/legacy-messages';
-import { executeHttpV1, queryStatusHttpV1 } from './adapters/marketplace-http-v1';
+import { cancelHttpV1, executeHttpV1, queryStatusHttpV1 } from './adapters/marketplace-http-v1';
 import type { AdapterContext } from './adapters/common';
 import { schemaIssues } from './schema';
 import type { SafeHttpClient } from './transport/safe-client';
 import type {
+  CancelOutcome,
   CredentialResolver,
   GatewayTarget,
   InvocationFailure,
@@ -71,6 +72,22 @@ export class AgentGateway {
     const ctx = await this.context(p.target, base);
     if ('kind' in ctx) return ctx;
     return queryStatusHttpV1(p, ctx);
+  }
+
+  /** 20 远程取消：只支持 marketplace-http-v1 且注册了取消地址的版本。 */
+  async cancel(p: StatusParams): Promise<CancelOutcome> {
+    const base: ClassifyContext = { idempotent: true };
+    if (p.target.protocolVersion !== PROTOCOL_VERSION)
+      return failure(
+        'FAILED_PERMANENT',
+        'AGENT_ENDPOINT_GONE',
+        'legacy-messages 不支持取消',
+        false,
+        base,
+      );
+    const ctx = await this.context(p.target, base);
+    if ('kind' in ctx) return ctx;
+    return cancelHttpV1(p, ctx);
   }
 
   private async context(
